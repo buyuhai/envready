@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -215,7 +216,7 @@ func TestFetchResume(t *testing.T) {
 	if err := os.WriteFile(partPath, testContent[:have], 0o644); err != nil {
 		t.Fatalf("预置 .part 失败: %v", err)
 	}
-	if err := writeMeta(partPath+".meta", opts); err != nil {
+	if err := writeMeta(partPath+".meta", opts, "", ""); err != nil {
 		t.Fatalf("预置 meta 失败: %v", err)
 	}
 
@@ -250,7 +251,7 @@ func TestFetchIgnoresRange(t *testing.T) {
 	if err := os.WriteFile(partPath, testContent[:100], 0o644); err != nil {
 		t.Fatalf("预置 .part 失败: %v", err)
 	}
-	if err := writeMeta(partPath+".meta", opts); err != nil {
+	if err := writeMeta(partPath+".meta", opts, "", ""); err != nil {
 		t.Fatalf("预置 meta 失败: %v", err)
 	}
 
@@ -353,5 +354,102 @@ func TestContentRangeStart(t *testing.T) {
 		if _, err := contentRangeStart(bad); err == nil {
 			t.Errorf("%q 应解析失败", bad)
 		}
+	}
+}
+
+// TestFetchRejectsHTMLMirror 镜像返回 200 + HTML 错误页时必须判为不可用。
+func TestFetchRejectsHTMLMirror(t *testing.T) {
+	const page = "<!DOCTYPE html><html><body>404 Not Found</body></html>"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	opts := baseOptions(dir, srv.URL)
+	_, err := Fetch(context.Background(), opts)
+	if !errors.Is(err, ErrAllMirrors) {
+		t.Fatalf("HTML 错误页应判为镜像不可用，得到 %v", err)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, "pkg.zip")); !os.IsNotExist(serr) {
+		t.Error("不应生成最终文件")
+	}
+}
+
+// TestFetchETagChangeRestarts 上游换包（ETag 变化）时必须丢弃旧分片、从头重下。
+func TestFetchETagChangeRestarts(t *testing.T) {
+	content := []byte(strings.Repeat("v2-content-after-upstream-replaced-", 40))
+	sum := sha256.Sum256(content)
+	hexSum := hex.EncodeToString(sum[:])
+
+	var mu sync.Mutex
+	fullServed := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v2"`)
+		rng := r.Header.Get("Range")
+		switch {
+		case rng == "bytes=0-0":
+			// 探测请求
+			w.Header().Set("Content-Length", "1")
+			_, _ = w.Write(content[:1])
+		case strings.HasPrefix(rng, "bytes="):
+			// 续传请求：服务端正常给 206，但 ETag 已经变了
+			var start int
+			_, _ = fmt.Sscanf(strings.TrimSuffix(strings.TrimPrefix(rng, "bytes="), "-"), "%d", &start)
+			if start >= len(content) {
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(content)-1, len(content)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(content[start:])
+		default:
+			mu.Lock()
+			fullServed++
+			mu.Unlock()
+			_, _ = w.Write(content)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	opts := Options{
+		Mirrors: []string{srv.URL},
+		File:    "pkg.zip",
+		DestDir: dir,
+		SHA256:  hexSum,
+		Size:    int64(len(content)),
+	}
+
+	// 预置一份"旧版本"的分片与记录（ETag=v1）
+	partPath := filepath.Join(dir, "pkg.zip.part")
+	if err := os.WriteFile(partPath, []byte("old-partial-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMeta(partPath+".meta", opts, `"v1"`, srv.URL+"/pkg.zip"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Fetch(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("ETag 变化后应重新下载并成功，实际失败: %v", err)
+	}
+	if !res.Verified {
+		t.Error("应完成校验")
+	}
+	got, err := os.ReadFile(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(content) {
+		t.Error("重新下载后内容不一致（旧分片可能被错误拼接）")
+	}
+	mu.Lock()
+	served := fullServed
+	mu.Unlock()
+	if served < 1 {
+		t.Error("应至少有一次完整的从头下载")
 	}
 }

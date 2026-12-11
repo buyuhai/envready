@@ -51,6 +51,10 @@ var (
 	ErrChecksum = errors.New("文件校验和不匹配")
 	// ErrSize 表示下载得到的大小与清单声明的不一致。
 	ErrSize = errors.New("文件大小与清单不符")
+	// ErrHTMLResponse 表示镜像返回的是 HTML 错误页，而不是安装包。
+	ErrHTMLResponse = errors.New("镜像返回了 HTML 页面而不是文件")
+	// ErrETagChanged 表示上游已替换文件，旧分片不能继续使用。
+	ErrETagChanged = errors.New("上游文件已变化（ETag 不一致），需要重新下载")
 )
 
 // Options 描述一次下载任务。
@@ -129,6 +133,11 @@ type meta struct {
 	File   string `json:"file"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
+	// ETag 是上一次响应的实体标签；续传时若与响应不符，说明上游换包，必须重下。
+	ETag string `json:"etag,omitempty"`
+	// URL 是最终下载地址（含重定向后的结果），仅用于日志与排错，不参与续传判定——
+	// 参与判定会让"换镜像续传"直接失效。
+	URL string `json:"url,omitempty"`
 }
 
 // Fetch 执行一次完整下载。
@@ -188,9 +197,23 @@ func Fetch(ctx context.Context, opts Options) (Result, error) {
 			}
 			lastErr = err
 
+			// 上游把包换掉了（ETag 变化）：之前的 .part 已经对不上，必须从头下
+			if errors.Is(err, ErrETagChanged) {
+				resetPart(partPath, metaPath)
+				offset = 0
+				continue
+			}
+
 			// 校验失败说明这个镜像的包不对（或 .part 被污染）：
 			// 丢掉半截文件，换下一个镜像从头下，而不是在坏数据上继续追加
 			if errors.Is(err, ErrChecksum) || errors.Is(err, ErrSize) {
+				resetPart(partPath, metaPath)
+				offset = 0
+				break
+			}
+
+			// 镜像返回了 HTML 错误页：这个地址不能用来下载，换下一个
+			if errors.Is(err, ErrHTMLResponse) {
 				resetPart(partPath, metaPath)
 				offset = 0
 				break
@@ -232,7 +255,9 @@ func validateOptions(opts Options) error {
 //
 // 失败：网络错误、HTTP 状态异常、写盘失败、上下文取消。
 func fetchTo(ctx context.Context, partPath, metaPath, url string, offset int64, opts Options, client *http.Client) (int64, string, error) {
-	if err := writeMeta(metaPath, opts); err != nil {
+	// 必须在重写 meta 之前读走旧 ETag：下面写入会把它覆盖成空串
+	prevETag := readMetaETag(metaPath)
+	if err := writeMeta(metaPath, opts, "", ""); err != nil {
 		return 0, "", fmt.Errorf("写入续传元数据失败: %w", err)
 	}
 
@@ -286,6 +311,20 @@ func fetchTo(ctx context.Context, partPath, metaPath, url string, offset int64, 
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	// 镜像可能用 200 + HTML 错误页冒充成功：内容类型先挡一层，正文首块再挡一层
+	if isHTMLResponse(resp.Header.Get("Content-Type"), nil) {
+		return offset, "", fmt.Errorf("%w（Content-Type: %s）", ErrHTMLResponse, resp.Header.Get("Content-Type"))
+	}
+
+	// 续传前比对 ETag：上游换过包就必须丢弃旧分片，否则会拼出一个错误的文件
+	if offset > 0 {
+		if curETag := resp.Header.Get("ETag"); prevETag != "" && curETag != "" && prevETag != curETag {
+			return offset, "", fmt.Errorf("%w（原 %s，现 %s）", ErrETagChanged, prevETag, curETag)
+		}
+	}
+	// 记录本次响应的 ETag 与最终地址，供下次续传判定与排错
+	_ = writeMeta(metaPath, opts, resp.Header.Get("ETag"), resp.Request.URL.String())
+
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		// 续传正常：校验服务端给的起点是否与我们请求的一致
@@ -323,9 +362,17 @@ func fetchTo(ctx context.Context, partPath, metaPath, url string, offset int64, 
 	buf := make([]byte, readBufferSize)
 	written := offset
 	var lastReport time.Time
+	firstChunk := true
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			// 正文首块再判一次 HTML：有的镜像 Content-Type 写得不准
+			if firstChunk {
+				firstChunk = false
+				if looksLikeHTML(buf[:n]) {
+					return written, "", fmt.Errorf("%w（正文以 HTML 开头）", ErrHTMLResponse)
+				}
+			}
 			watchdog.Reset(idleTimeout)
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return written, "", fmt.Errorf("写入磁盘失败: %w", werr)
@@ -452,12 +499,33 @@ func loadResumeOffset(partPath, metaPath string, opts Options) int64 {
 }
 
 // writeMeta 记录本次下载任务的身份，供下次续传时比对。
-func writeMeta(metaPath string, opts Options) error {
-	raw, err := json.Marshal(meta{File: opts.File, Size: opts.Size, SHA256: opts.SHA256})
+//
+// etag 与 finalURL 在拿到响应后才有值，第一次写入时传空串。
+func writeMeta(metaPath string, opts Options, etag, finalURL string) error {
+	raw, err := json.Marshal(meta{
+		File:   opts.File,
+		Size:   opts.Size,
+		SHA256: opts.SHA256,
+		ETag:   etag,
+		URL:    finalURL,
+	})
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(metaPath, raw, 0o644)
+}
+
+// readMetaETag 读取已记录的上游 ETag；读不到时返回空串（视为"没有可比对的信息"）。
+func readMetaETag(metaPath string) string {
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return ""
+	}
+	var m meta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ""
+	}
+	return m.ETag
 }
 
 // resetPart 删除半截文件与元数据。

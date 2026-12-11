@@ -91,13 +91,18 @@ func probeOne(ctx context.Context, client *http.Client, url string, headers map[
 		return 0, false
 	}
 	defer func() {
-		// 只读 1 字节，然后丢弃；不关闭会导致连接泄漏
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1))
 		_ = resp.Body.Close()
 	}()
 
 	// 200 表示服务端忽略了 Range（仍可用，只是不支持续传）；206 表示支持续传
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return 0, false
+	}
+
+	// 读到少量正文用于判别 HTML 错误页：只按状态码判会把"200 + 未找到页"当成功
+	head := make([]byte, htmlSniffBytes)
+	n, _ := io.ReadFull(resp.Body, head)
+	if isHTMLResponse(resp.Header.Get("Content-Type"), head[:n]) {
 		return 0, false
 	}
 	return time.Since(start), true
