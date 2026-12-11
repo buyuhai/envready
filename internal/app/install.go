@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/buyuhai/envready/internal/component"
-	"github.com/buyuhai/envready/internal/download"
 	"github.com/buyuhai/envready/internal/envvar"
 	"github.com/buyuhai/envready/internal/install"
 	"github.com/buyuhai/envready/internal/manifest"
@@ -39,7 +38,7 @@ type InstallRequest struct {
 	// Client 可注入 HTTP 客户端。
 	Client *http.Client
 	// Progress 是下载进度回调。
-	Progress func(download.Progress)
+	Progress func(Progress)
 	// Runner 可注入命令执行器（测试用）。
 	Runner install.Runner
 }
@@ -97,7 +96,7 @@ func Install(ctx context.Context, req InstallRequest) (InstallResult, error) {
 		EnvRoot:   req.EnvRoot,
 		Downloads: req.Downloads,
 		Client:    req.Client,
-		Progress:  req.Progress,
+		Progress:  adaptProgress(req.Progress),
 		Force:     req.Force,
 		Runner:    req.Runner,
 	})

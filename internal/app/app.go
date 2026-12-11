@@ -48,7 +48,7 @@ type FetchRequest struct {
 	// ExtractTo 非空时，下载校验通过后解压到该目录。
 	ExtractTo string
 	// Progress 是下载进度回调，可为 nil。
-	Progress func(download.Progress)
+	Progress func(Progress)
 	// Client 是可注入的 HTTP 客户端；nil 时用默认客户端。
 	Client *http.Client
 }
@@ -107,7 +107,7 @@ func Fetch(ctx context.Context, req FetchRequest) (FetchResult, error) {
 		Size:     plat.Size,
 		Headers:  plat.Headers,
 		Client:   req.Client,
-		Progress: req.Progress,
+		Progress: adaptProgress(req.Progress),
 	})
 	if err != nil {
 		return FetchResult{}, err

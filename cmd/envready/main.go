@@ -27,7 +27,6 @@ import (
 
 	"github.com/buyuhai/envready/internal/app"
 	"github.com/buyuhai/envready/internal/buildinfo"
-	"github.com/buyuhai/envready/internal/download"
 	"github.com/buyuhai/envready/internal/install"
 	"github.com/buyuhai/envready/internal/paths"
 )
@@ -305,12 +304,12 @@ func printFetchResult(res app.FetchResult) {
 }
 
 // newProgressPrinter 返回一个限流的进度打印函数；enabled 为 false 时返回 nil。
-func newProgressPrinter(enabled bool) func(download.Progress) {
+func newProgressPrinter(enabled bool) func(app.Progress) {
 	if !enabled {
 		return nil
 	}
 	var last time.Time
-	return func(p download.Progress) {
+	return func(p app.Progress) {
 		if time.Since(last) < 200*time.Millisecond {
 			return
 		}
@@ -320,7 +319,7 @@ func newProgressPrinter(enabled bool) func(download.Progress) {
 }
 
 // humanProgress 把进度格式化成一行。
-func humanProgress(p download.Progress) string {
+func humanProgress(p app.Progress) string {
 	if p.UnknownTotal || p.Total <= 0 {
 		return humanBytes(p.Downloaded) + "（服务端未提供总大小）"
 	}

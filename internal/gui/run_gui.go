@@ -1,22 +1,47 @@
 //go:build gui
 
-// 本文件负责：启用 gui 构建标签时，真正创建 Wails 窗口并加载前端资源。
-// 边界：只做窗口与资源装配，不在这里写安装、下载等业务逻辑（由 internal/app 提供）。
+// 本文件负责：启用 gui 构建标签时，真正创建 Wails 窗口、装配界面服务并加载前端资源。
+// 边界：只做窗口、服务与事件桥接；安装/下载等业务逻辑仍由 internal/app 提供。
 
 package gui
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+
 	"github.com/buyuhai/envready/frontend"
+	"github.com/buyuhai/envready/internal/paths"
+	"github.com/buyuhai/envready/internal/ui"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // run 启动 Wails 应用，直到用户关闭窗口才返回。
 //
-// 失败：WebView2 不可用、窗口创建失败、前端资源无法提供。
+// 失败：数据目录无法确定、界面服务初始化失败、WebView2 不可用、窗口创建失败。
 // 副作用：创建桌面窗口；进程会阻塞在事件循环里。
 func run() error {
+	layout, err := paths.New()
+	if err != nil {
+		return fmt.Errorf("无法确定数据目录：%w", err)
+	}
+
+	svc, ctrl, err := ui.NewService(ui.Config{
+		// 开发期入口：S5 接入云端清单前，用环境变量指定一个组件清单。
+		// 这个值只由桌面壳读取，前端无法自行设置。
+		ManifestSource: strings.TrimSpace(os.Getenv("ENVREADY_MANIFEST")),
+		EnvRoot:        layout.EnvRoot,
+		Downloads:      layout.DownloadsDir(),
+		BackupDir:      layout.BackupDir(),
+	})
+	if err != nil {
+		return fmt.Errorf("初始化界面服务失败：%w", err)
+	}
+
 	return wails.Run(&options.App{
 		Title:     "EnvReady · 环境就绪",
 		Width:     1024,
@@ -28,5 +53,15 @@ func run() error {
 		AssetServer: &assetserver.Options{
 			Assets: frontend.Assets,
 		},
+		OnStartup: func(ctx context.Context) {
+			// 事件发射器依赖 Wails 的启动 context，因此只能在 OnStartup 里注入。
+			ctrl.AttachEmitter(func(name string, data ...interface{}) {
+				runtime.EventsEmit(ctx, name, data...)
+			})
+		},
+		OnShutdown: func(context.Context) {
+			ctrl.Shutdown()
+		},
+		Bind: []interface{}{svc},
 	})
 }
