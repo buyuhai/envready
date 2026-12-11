@@ -33,6 +33,10 @@ New-Item -ItemType Directory -Force -Path $env:GOCACHE, $env:GOTMPDIR, $env:GOPA
 # proxy.golang.org 与 sum.golang.org 在部分网络下不可达，使用国内镜像
 $env:GOPROXY = 'https://goproxy.cn,direct'
 
+# 固定使用 _tools 里的 Go：避免 go.mod 要求更高版本时自动下载另一套工具链，
+# 那样会绕过本目录的隔离约定，也让构建结果依赖网络。
+$env:GOTOOLCHAIN = 'local'
+
 # 本地安装的 Go 工具（golangci-lint 等）放这里，并加入 PATH
 $env:GOBIN = Join-Path $toolsDir 'bin'
 $env:PATH = $env:GOBIN + ';' + $env:PATH
@@ -40,6 +44,43 @@ $env:PATH = $env:GOBIN + ';' + $env:PATH
 # golangci-lint 默认把缓存写到用户目录，这里改到工具目录下（与 GOCACHE 同理）
 $env:GOLANGCI_LINT_CACHE = Join-Path $toolsDir 'golangci-cache'
 New-Item -ItemType Directory -Force -Path $env:GOBIN, $env:GOLANGCI_LINT_CACHE | Out-Null
+
+# ---- S3 图形界面的工具链检查 ----
+# 缺什么在这里说清楚，而不是等 wails build 跑到一半才报错。
+
+$wailsExe = Join-Path $toolsDir 'bin\wails.exe'
+if (Test-Path $wailsExe) {
+    Write-Host "Wails: $wailsExe"
+} else {
+    Write-Warning "未找到 Wails CLI：$wailsExe（S3 图形界面需要它）"
+}
+
+$node = Get-Command node -ErrorAction SilentlyContinue
+if ($node) {
+    Write-Host "Node : $(& node --version)"
+} else {
+    Write-Warning "未找到 Node.js（前端有构建步骤时需要；纯 HTML 资源可不依赖它）"
+}
+
+# WebView2 是 Wails 在 Windows 上的运行时；缺失时程序能编译但打不开窗口。
+# 同时检查机器级与用户级安装位置，因为 WebView2 允许 per-user 安装。
+$wv2Keys = @(
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+)
+$wv2Version = $null
+foreach ($key in $wv2Keys) {
+    $item = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+    if ($item -and $item.pv) {
+        $wv2Version = $item.pv
+        break
+    }
+}
+if ($wv2Version) {
+    Write-Host "WebView2: $wv2Version"
+} else {
+    Write-Warning "未检测到 WebView2 运行时；Wails 窗口无法启动，请安装 Microsoft Edge WebView2 Runtime。"
+}
 
 # 让 git 使用 openssl 后端（本机 schannel 不可用）
 $env:GIT_SSL_BACKEND = 'openssl'
