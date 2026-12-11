@@ -111,7 +111,8 @@ go test ./...
 
 图形界面代码用 `gui` 构建标签隔离；本地可额外跑
 `go vet -tags gui ./...` 与 `golangci-lint run --build-tags gui`。
-CI 的三平台 GUI 构建在 S3 后续任务补上。
+CI 已在三平台构建图形界面；Linux 会自动安装 GTK/WebKit 开发包，
+并按发行版是否提供 webkit2gtk-4.1 追加 `webkit2_41` 标签。
 
 国内网络拉不到模块时可先设置：`$env:GOPROXY = 'https://goproxy.cn,direct'`。
 

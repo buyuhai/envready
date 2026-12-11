@@ -5,6 +5,8 @@
 | 路径 | 作用 |
 | --- | --- |
 | `appicon.png` | 应用图标的 PNG 版本（打包与 Linux/macOS 使用） |
+| `darwin/Info.plist` | macOS 应用包信息（bundle id、版本、图标） |
+| `darwin/Info.dev.plist` | `wails dev` 使用的 macOS 应用包信息 |
 | `windows/icon.ico` | Windows 可执行文件图标（多尺寸） |
 | `windows/info.json` | Windows 文件属性模板（版本、公司名等） |
 | `windows/wails.exe.manifest` | DPI 感知与通用控件清单 |

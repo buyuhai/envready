@@ -1,7 +1,8 @@
 name: CI
 
 # 本文件负责：三平台的质量门禁。任何一条失败都视为不合格。
-# 门禁内容与设计文档 01 的 1.9 一致：格式、静态检查、测试、编译。
+# 门禁内容与设计文档 01 的 1.9 一致：格式、静态检查、测试、编译；
+# S3 起增加 Wails 图形界面的三平台构建（Linux 需要 GTK/WebKit 开发包）。
 
 on:
   push:
@@ -60,6 +61,18 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: 安装 Linux GUI 依赖（Wails）
+        # Wails 在 Linux 上通过 cgo 使用 GTK3 与 WebKit2GTK；只装运行时不够，
+        # 必须有开发头文件与 pkg-config，否则 go build/test 会在链接阶段失败。
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev build-essential pkg-config
+          # Ubuntu 24.04 起只有 webkit2gtk-4.1；更老的镜像仍提供 4.0。
+          sudo apt-get install -y libwebkit2gtk-4.1-dev || sudo apt-get install -y libwebkit2gtk-4.0-dev
+
       - name: 格式检查（gofmt）
         shell: bash
         run: |
@@ -74,29 +87,56 @@ jobs:
       - name: 静态检查（go vet）
         run: go vet ./...
 
-      - name: 缓存 golangci-lint 二进制
+      - name: 缓存 Go 工具二进制（golangci-lint / Wails）
         uses: actions/cache@v4
         with:
           path: "~/go/bin"
-          key: golangci-lint-${{ runner.os }}-v2.15.0
+          key: go-tools-${{ runner.os }}-golangci-v2.15.0-wails-v2.17.2
 
-      - name: 安装 golangci-lint（命中缓存则跳过）
+      - name: 安装 golangci-lint 与 Wails CLI（命中缓存则跳过）
         shell: bash
         # 为什么不用 marketplace 的 golangci-lint-action：它默认装 v1.x，而 v1.x 依赖的
         # go/types 读不了 Go 1.27 的导出数据，会在三个平台上统一报
         # "export data version 5 is greater than maximum supported version 2"。
         # 这里固定 v2.15.0（与本地开发环境同一版本），本地与 CI 行为一致。
+        # Wails CLI 固定 v2.17.2，与 go.mod 里的库版本一致。
         run: |
           set -euo pipefail
-          BIN="$(go env GOPATH)/bin/golangci-lint"
+          BIN_DIR="$(go env GOPATH)/bin"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+          LINT="$BIN_DIR/golangci-lint"
           # Windows 上实际文件名是 golangci-lint.exe，-x 直接测会漏，这里补一次
-          if [ -x "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
-          if [ -x "$BIN" ]; then
-            echo "命中缓存：$("$BIN" version)"
+          if [ -x "${LINT}.exe" ]; then LINT="${LINT}.exe"; fi
+          if [ -x "$LINT" ]; then
+            echo "命中缓存：$("$LINT" version)"
           else
             go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
           fi
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+          WAILS="$BIN_DIR/wails"
+          if [ -x "${WAILS}.exe" ]; then WAILS="${WAILS}.exe"; fi
+          if [ -x "$WAILS" ]; then
+            echo "命中缓存：Wails CLI 已安装"
+          else
+            go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2
+          fi
+
+      - name: 配置 GUI 构建标签
+        # Wails v2 在 Ubuntu 24.04 上必须带 webkit2_41；其他平台只需要 gui。
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Linux" ] && pkg-config --exists webkit2gtk-4.1; then
+            echo "WAILS_TAGS=gui,webkit2_41" >> "$GITHUB_ENV"
+          else
+            echo "WAILS_TAGS=gui" >> "$GITHUB_ENV"
+          fi
+          echo "GUI 构建标签：$(grep '^WAILS_TAGS=' "$GITHUB_ENV" | cut -d= -f2)"
+
+      - name: 静态检查（go vet，含 GUI 构建标签）
+        shell: bash
+        run: go vet -tags "$WAILS_TAGS" ./...
 
       - name: 静态检查（golangci-lint，含 errcheck）
         shell: bash
@@ -104,6 +144,12 @@ jobs:
           set -euo pipefail
           golangci-lint version
           golangci-lint run --timeout=5m
+
+      - name: 静态检查（golangci-lint，含 GUI 构建标签）
+        shell: bash
+        run: |
+          set -euo pipefail
+          golangci-lint run --build-tags "$WAILS_TAGS" --timeout=5m
 
       - name: 单元测试
         run: go test ./...
@@ -165,3 +211,34 @@ jobs:
             *"$COMMIT"*) ;;
             *) echo "::error::提交号未被注入"; exit 1 ;;
           esac
+
+      - name: 断言 GUI 版本注入生效（gui 标签）
+        shell: bash
+        # 这一步同时验证：gui 标签下的代码能在三平台编译、链接并运行到参数解析。
+        # --version 在创建窗口之前返回，因此不会在无显示器的 CI 上卡住。
+        run: |
+          set -euo pipefail
+          MODULE="$(go list -m)"
+          VER="v0.0.0-ci"
+          COMMIT="$(git rev-parse --short HEAD)"
+          OUT="$(go run -tags "$WAILS_TAGS" -ldflags "-X $MODULE/internal/buildinfo.Version=$VER -X $MODULE/internal/buildinfo.Commit=$COMMIT" ./cmd/envready-gui --version)"
+          echo "$OUT"
+          case "$OUT" in *EnvReady*) ;; *) echo "::error::GUI --version 输出异常"; exit 1 ;; esac
+          case "$OUT" in *"$VER"*) ;; *) echo "::error::GUI 版本号未被注入"; exit 1 ;; esac
+          case "$OUT" in *"$COMMIT"*) ;; *) echo "::error::GUI 提交号未被注入"; exit 1 ;; esac
+
+      - name: 构建图形界面（Wails，三平台）
+        shell: bash
+        # wails build 会生成图标、Windows 清单与 macOS .app，并实际链接 GUI 代码。
+        # 构建标签来自 wails.json（gui），这里再补平台需要的标签（Linux 的 webkit2_41）。
+        run: |
+          set -euo pipefail
+          wails build -clean -tags "$WAILS_TAGS"
+          echo "--- build/bin ---"
+          ls -la build/bin
+          # Windows/Linux 产出可执行文件，macOS 产出 .app；这里断言确实有产物，
+          # 避免"构建命令成功但什么都没生成"的假绿。
+          if [ -z "$(ls -A build/bin)" ]; then
+            echo "::error::Wails 构建没有产出任何文件"
+            exit 1
+          fi
