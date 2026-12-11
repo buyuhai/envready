@@ -6,6 +6,27 @@
 
 ---
 
+## 未发布 — S3 图形客户端
+
+### 新增
+
+- **5 步引导界面**（Wails）：选目标 → 确认 → 安装 → 结果 → 下一步；
+  阶段/进度/取消、部分成功汇总、失败原因与重试、可复制的验证命令
+- **VS Code 配置生成**：为 EnvReady 安装的 MinGW 生成
+  `tasks.json` / `launch.json` / `c_cpp_properties.json` / `settings.json`，
+  以及按扩展名选择 `gcc` / `g++` 的构建脚本
+- **练习项目**：`hello.c` / `hello.cpp` / `README.txt`；已有文件夹模式只写 `.vscode/`，
+  同名文件先备份为 `.bak`（`Ctrl+Shift+B` 编译，`F5` 调试）
+- **原生文件夹选择器**：由桌面壳提供，`ui` 仍不依赖 Wails；后端拒绝盘符根目录、
+  Windows 系统目录与环境根
+
+### 已知限制
+
+- 只为 EnvReady 管理的 MinGW 生成配置；不检测/安装 VS Code，不给外部编译器生成
+- 未开启保存时自动格式化（MinGW 不自带 `clang-format`）
+
+---
+
 ## v0.3.0 — 2026-11-15（S2：安装与环境变量）
 
 ### 新增

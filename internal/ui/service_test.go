@@ -91,7 +91,7 @@ func TestServiceOnlyExposesFrontendAPI(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		got = append(got, typ.Method(i).Name)
 	}
-	want := []string{"CancelInstall", "CurrentTask", "Environment", "GetComponent", "ListComponents", "StartInstall", "Version"}
+	want := []string{"CancelInstall", "CurrentTask", "Environment", "GetComponent", "ListComponents", "PrepareEditorProject", "StartInstall", "Version"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Service 导出方法 = %v，期望 %v（内部方法请放到 Controller）", got, want)
 	}
@@ -525,5 +525,134 @@ func TestPanicBecomesFailure(t *testing.T) {
 	}
 	if state := svc.CurrentTask(); state.Active {
 		t.Errorf("panic 后 CurrentTask 仍为活跃：%+v", state)
+	}
+}
+
+// uiExeName 返回当前平台的测试可执行文件名。
+func uiExeName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
+// fakeMingwRoot 创建一个只含关键文件的 MinGW 安装，供编辑器配置测试使用。
+func fakeMingwRoot(t *testing.T) string {
+	t.Helper()
+	envRoot := t.TempDir()
+	dir := filepath.Join(envRoot, "mingw", "16.2.0")
+	for _, name := range []string{"gcc", "g++", "gdb"} {
+		p := filepath.Join(dir, "bin", uiExeName(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "include"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return envRoot
+}
+
+// TestPrepareEditorProject 生成练习项目并返回可展示的结果。
+func TestPrepareEditorProject(t *testing.T) {
+	envRoot := fakeMingwRoot(t)
+	svc, _, _ := newTestServiceWithRoot(t, envRoot, fakeInstallOK)
+	folder := t.TempDir()
+
+	res, err := svc.PrepareEditorProject(EditorProjectOptions{
+		Key:           "mingw",
+		Version:       "16.2.0",
+		Folder:        folder,
+		CreateExample: true,
+	})
+	if err != nil {
+		t.Fatalf("PrepareEditorProject 失败：%v", err)
+	}
+	if res.Folder == "" || res.Version != "16.2.0" {
+		t.Fatalf("结果不符：%+v", res)
+	}
+	if !res.Example || len(res.Files) != 8 {
+		t.Fatalf("文件数 = %d，example=%v", len(res.Files), res.Example)
+	}
+	script := ".vscode/build.sh"
+	if runtime.GOOS == "windows" {
+		script = ".vscode/build.cmd"
+	}
+	for _, rel := range []string{".vscode/tasks.json", script, "hello.c", "hello.cpp"} {
+		if _, err := os.Stat(filepath.Join(folder, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("%s 未生成：%v", rel, err)
+		}
+	}
+}
+
+// TestPrepareEditorProjectExistingBacksUp 已有文件必须备份而不是覆盖。
+func TestPrepareEditorProjectExistingBacksUp(t *testing.T) {
+	envRoot := fakeMingwRoot(t)
+	svc, _, _ := newTestServiceWithRoot(t, envRoot, fakeInstallOK)
+	folder := t.TempDir()
+
+	vscode := filepath.Join(folder, ".vscode")
+	if err := os.MkdirAll(vscode, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tasks := filepath.Join(vscode, "tasks.json")
+	if err := os.WriteFile(tasks, []byte("old tasks"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.PrepareEditorProject(EditorProjectOptions{
+		Key:    "mingw",
+		Folder: folder,
+	})
+	if err != nil {
+		t.Fatalf("PrepareEditorProject 失败：%v", err)
+	}
+	if len(res.Backups) != 1 {
+		t.Fatalf("备份数 = %d，期望 1", len(res.Backups))
+	}
+	raw, err := os.ReadFile(tasks + ".bak")
+	if err != nil {
+		t.Fatalf("读取备份失败：%v", err)
+	}
+	if string(raw) != "old tasks" {
+		t.Fatalf("备份内容 = %q", raw)
+	}
+}
+
+// TestPrepareEditorProjectNoInstall 没有自管安装时应给出明确错误。
+func TestPrepareEditorProjectNoInstall(t *testing.T) {
+	svc, _, _ := newTestService(t, fakeInstallOK)
+	_, err := svc.PrepareEditorProject(EditorProjectOptions{
+		Key:    "mingw",
+		Folder: t.TempDir(),
+	})
+	if !errors.Is(err, app.ErrNoManagedInstall) {
+		t.Fatalf("错误 = %v，期望 ErrNoManagedInstall", err)
+	}
+}
+
+// TestPrepareEditorProjectUnsupported 首期只支持 C/C++。
+func TestPrepareEditorProjectUnsupported(t *testing.T) {
+	svc, _, _ := newTestService(t, fakeInstallOK)
+	_, err := svc.PrepareEditorProject(EditorProjectOptions{
+		Key:    "python",
+		Folder: t.TempDir(),
+	})
+	if !errors.Is(err, app.ErrEditorUnsupported) {
+		t.Fatalf("错误 = %v，期望 ErrEditorUnsupported", err)
+	}
+}
+
+// TestPrepareEditorProjectValidation 缺少参数时同步失败，不触碰文件系统。
+func TestPrepareEditorProjectValidation(t *testing.T) {
+	svc, _, _ := newTestService(t, fakeInstallOK)
+	if _, err := svc.PrepareEditorProject(EditorProjectOptions{Folder: t.TempDir()}); !errors.Is(err, ErrInvalidOptions) {
+		t.Errorf("缺少组件名：%v", err)
+	}
+	if _, err := svc.PrepareEditorProject(EditorProjectOptions{Key: "mingw"}); !errors.Is(err, ErrInvalidOptions) {
+		t.Errorf("缺少文件夹：%v", err)
 	}
 }

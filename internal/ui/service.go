@@ -144,6 +144,29 @@ type VersionCard struct {
 	VerifyArgs    []string `json:"verifyArgs"`
 }
 
+// EditorProjectOptions 是前端提交的编辑器配置生成参数。
+type EditorProjectOptions struct {
+	// Key 是组件标识，目前只支持 "mingw"。
+	Key string `json:"key"`
+	// Version 为空时使用当前激活版本。
+	Version string `json:"version"`
+	// Folder 是用户通过原生文件夹选择器选中的绝对路径。
+	Folder string `json:"folder"`
+	// CreateExample 为 true 时创建练习项目；为 false 时只写 .vscode 配置。
+	CreateExample bool `json:"createExample"`
+}
+
+// EditorProject 是编辑器配置的生成结果。
+type EditorProject struct {
+	Folder   string   `json:"folder"`
+	Version  string   `json:"version"`
+	GccPath  string   `json:"gccPath"`
+	Files    []string `json:"files"`
+	Backups  []string `json:"backups"`
+	Warnings []string `json:"warnings"`
+	Example  bool     `json:"example"`
+}
+
 // InstallOptions 是前端唯一能提交的安装参数。
 type InstallOptions struct {
 	// Key 是组件标识，例如 "python"。
@@ -505,6 +528,49 @@ func statusDTO(st app.ComponentStatus) ComponentStatus {
 		})
 	}
 	return out
+}
+
+// PrepareEditorProject 为已安装的 C/C++ 生成 VS Code 配置（可选创建练习项目）。
+//
+// 失败：缺少组件名/文件夹、组件不存在、组件不支持、没有自管安装、缺少工具或头文件、写盘失败。
+// 副作用：在用户选择的文件夹下写入 .vscode/ 与 build/；已有同名文件备份为 .bak。
+// 不修改环境变量。
+func (s *Service) PrepareEditorProject(opts EditorProjectOptions) (EditorProject, error) {
+	key := strings.TrimSpace(opts.Key)
+	if key == "" {
+		return EditorProject{}, fmt.Errorf("%w: 缺少组件名", ErrInvalidOptions)
+	}
+	folder := strings.TrimSpace(opts.Folder)
+	if folder == "" {
+		return EditorProject{}, fmt.Errorf("%w: 没有选择文件夹", ErrInvalidOptions)
+	}
+
+	c := s.core
+	_, parsed, err := c.component(context.Background(), key)
+	if err != nil {
+		return EditorProject{}, err
+	}
+	res, err := app.PrepareEditorProject(context.Background(), app.EditorRequest{
+		Key:           key,
+		Version:       strings.TrimSpace(opts.Version),
+		EnvRoot:       c.cfg.EnvRoot,
+		Folder:        folder,
+		CreateExample: opts.CreateExample,
+		Component:     parsed,
+		PathValue:     c.cfg.PathValue,
+	})
+	if err != nil {
+		return EditorProject{}, err
+	}
+	return EditorProject{
+		Folder:   res.Folder,
+		Version:  res.Version,
+		GccPath:  res.GccPath,
+		Files:    res.Files,
+		Backups:  res.Backups,
+		Warnings: res.Warnings,
+		Example:  res.Example,
+	}, nil
 }
 
 // StartInstall 启动一次安装并立即返回任务信息；结果通过事件上报。

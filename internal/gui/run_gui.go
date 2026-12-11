@@ -41,6 +41,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("初始化界面服务失败：%w", err)
 	}
+	desk := &Desktop{}
 
 	return wails.Run(&options.App{
 		Title:     "EnvReady · 环境就绪",
@@ -54,14 +55,15 @@ func run() error {
 			Assets: frontend.Assets,
 		},
 		OnStartup: func(ctx context.Context) {
-			// 事件发射器依赖 Wails 的启动 context，因此只能在 OnStartup 里注入。
+			// 事件发射器与目录选择器都依赖 Wails 的启动 context，因此只能在 OnStartup 里注入。
 			ctrl.AttachEmitter(func(name string, data ...interface{}) {
 				runtime.EventsEmit(ctx, name, data...)
 			})
+			desk.attach(ctx)
 		},
 		OnShutdown: func(context.Context) {
 			ctrl.Shutdown()
 		},
-		Bind: []interface{}{svc},
+		Bind: []interface{}{svc, desk},
 	})
 }

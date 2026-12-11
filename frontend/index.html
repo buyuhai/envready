@@ -109,6 +109,27 @@
               试试下面的命令。
             </p>
             <ul class="next-list" data-next-list></ul>
+
+            <section class="editor-card" data-editor hidden>
+              <h3>用 VS Code 写第一个程序</h3>
+              <p class="editor-lede">
+                编译器已经装好了，但 VS Code 还需要知道怎么调用它。下面的按钮会生成一份
+                给项目文件夹使用的配置，里面写的是编译器的绝对路径，不用重启编辑器。
+              </p>
+              <div class="editor-actions">
+                <button class="button primary" type="button" data-action="editor-example">
+                  创建一个练习项目
+                </button>
+                <button class="button secondary" type="button" data-action="editor-existing">
+                  为已有文件夹生成配置
+                </button>
+              </div>
+              <p class="editor-hint">
+                “创建练习项目”需要选择一个空文件夹（可以在弹出的窗口里新建一个）。
+              </p>
+              <div class="editor-status" data-editor-status hidden></div>
+            </section>
+
             <div class="actions">
               <button class="button primary" type="button" data-action="finish">完成</button>
             </div>

@@ -52,6 +52,7 @@
     cancelRequested: false,
     lastProgress: null,
     busy: false,
+    editor: null,
   };
 
   document.documentElement.dataset.frontendReady = "true";
@@ -230,6 +231,7 @@
           version,
           statusState,
           activeVersion: (detail.status && detail.status.activeVersion) || card.activeVersion || "",
+          activeDir: (detail.status && detail.status.activeDir) || "",
           externalPath: (detail.status && detail.status.externalPath) || "",
           sizeBytes: version ? version.sizeBytes || 0 : 0,
           verifyCommand: version ? version.verifyCommand || "" : "",
@@ -896,6 +898,7 @@
       text.textContent = "这次没有可用的环境。请返回结果页重试。";
       li.append(text);
       list.append(li);
+      hideEditor();
       return;
     }
 
@@ -964,6 +967,170 @@
 
       list.append(li);
     }
+
+    renderEditor(usable);
+  }
+
+  // ---- 第 5 步：VS Code 配置 ----
+
+  function renderEditor(usable) {
+    const card = document.querySelector("[data-editor]");
+    if (!card) {
+      return;
+    }
+    const mingw = usable.find((r) => {
+      if (r.item.key !== "mingw") {
+        return false;
+      }
+      if (r.status === "done") {
+        return Boolean(r.result && r.result.dir);
+      }
+      return Boolean(r.item.activeDir);
+    });
+    if (!mingw) {
+      hideEditor();
+      return;
+    }
+
+    const version =
+      mingw.status === "done"
+        ? mingw.result?.version || mingw.item.version?.version || ""
+        : mingw.item.activeVersion || "";
+    state.editor = { key: "mingw", version, busy: false };
+
+    clearEditorStatus();
+    setEditorBusy(false);
+    card.hidden = false;
+  }
+
+  function hideEditor() {
+    const card = document.querySelector("[data-editor]");
+    if (card) {
+      card.hidden = true;
+    }
+    clearEditorStatus();
+    state.editor = null;
+  }
+
+  function clearEditorStatus() {
+    const status = document.querySelector("[data-editor-status]");
+    if (status) {
+      status.hidden = true;
+      status.replaceChildren();
+    }
+  }
+
+  function setEditorBusy(busy) {
+    for (const button of document.querySelectorAll(
+      '[data-action="editor-example"], [data-action="editor-existing"]'
+    )) {
+      button.disabled = Boolean(busy);
+    }
+  }
+
+  async function prepareEditor(createExample) {
+    if (!state.editor || state.editor.busy) {
+      return;
+    }
+    const editor = state.editor;
+    const desk = desktop();
+    if (!desk || !desk.ChooseFolder) {
+      showError("当前界面无法打开文件夹选择窗口，请重新打开程序。");
+      return;
+    }
+    if (!service() || !service().PrepareEditorProject) {
+      showError("编辑器配置服务不可用，请重新打开程序。");
+      return;
+    }
+
+    editor.busy = true;
+    setEditorBusy(true);
+    clearError();
+    try {
+      const folder = await desk.ChooseFolder({
+        title: createExample
+          ? "选择一个空文件夹，用来放练习项目"
+          : "选择你的代码文件夹",
+        defaultDirectory: "",
+      });
+      if (!folder) {
+        return;
+      }
+      clearEditorStatus();
+      const result = await service().PrepareEditorProject({
+        key: editor.key,
+        version: editor.version || "",
+        folder,
+        createExample,
+      });
+      renderEditorResult(result, createExample);
+    } catch (err) {
+      showError("生成 VS Code 配置失败：" + errorMessage(err));
+    } finally {
+      editor.busy = false;
+      setEditorBusy(false);
+    }
+  }
+
+  function renderEditorResult(result, createExample) {
+    const box = document.querySelector("[data-editor-status]");
+    if (!box) {
+      return;
+    }
+    box.hidden = false;
+    box.replaceChildren();
+
+    const title = document.createElement("p");
+    title.className = "editor-result-title";
+    title.textContent = createExample ? "练习项目已准备好" : "配置已生成";
+    box.append(title);
+
+    const pathRow = document.createElement("div");
+    pathRow.className = "next-command";
+    const boxed = document.createElement("code");
+    boxed.className = "command-box";
+    boxed.textContent = result.folder || "";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "copy-button";
+    copy.textContent = "复制路径";
+    copy.dataset.copy = result.folder || "";
+    pathRow.append(boxed, copy);
+    box.append(pathRow);
+
+    const hint = document.createElement("p");
+    hint.className = "editor-result-hint";
+    hint.textContent = createExample
+      ? "在 VS Code 里选择“文件 → 打开文件夹”，打开上面的文件夹；打开 hello.c 或 hello.cpp，按 Ctrl+Shift+B 编译，按 F5 运行/调试。"
+      : "在 VS Code 里选择“文件 → 打开文件夹”，打开上面的文件夹；打开你的源代码文件，按 Ctrl+Shift+B 编译，按 F5 运行/调试。";
+    box.append(hint);
+
+    const extension = document.createElement("p");
+    extension.className = "editor-result-note";
+    extension.textContent =
+      "调试和代码提示需要 VS Code 的 C/C++ 扩展（ms-vscode.cpptools）；编译本身不需要它。";
+    box.append(extension);
+
+    if (result.backups && result.backups.length) {
+      const backup = document.createElement("p");
+      backup.className = "editor-result-note";
+      backup.textContent =
+        "已备份 " +
+        result.backups.length +
+        " 个原有文件（同名文件的 .bak 备份），原内容没有被覆盖。";
+      box.append(backup);
+    }
+
+    if (result.warnings && result.warnings.length) {
+      const ul = document.createElement("ul");
+      ul.className = "editor-warnings";
+      for (const text of result.warnings) {
+        const li = document.createElement("li");
+        li.textContent = text;
+        ul.append(li);
+      }
+      box.append(ul);
+    }
   }
 
   // ---- 操作与工具 ----
@@ -1001,6 +1168,7 @@
           state.selected = [];
           state.queue = [];
           state.results = [];
+          state.editor = null;
           setStep(1);
           await loadCatalog();
           break;
@@ -1017,10 +1185,17 @@
           renderNext();
           setStep(5);
           break;
+        case "editor-example":
+          await prepareEditor(true);
+          break;
+        case "editor-existing":
+          await prepareEditor(false);
+          break;
         case "finish":
           state.selected = [];
           state.queue = [];
           state.results = [];
+          state.editor = null;
           setStep(1);
           await loadCatalog();
           break;
@@ -1187,5 +1362,12 @@
       return null;
     }
     return window.go.ui.Service;
+  }
+
+  function desktop() {
+    if (!window.go || !window.go.gui || !window.go.gui.Desktop) {
+      return null;
+    }
+    return window.go.gui.Desktop;
   }
 })();
