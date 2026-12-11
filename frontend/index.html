@@ -24,15 +24,23 @@
       <main class="stage-main">
         <section class="card" aria-labelledby="title">
           <p class="eyebrow">环境就绪</p>
-          <h1 id="title">图形界面已经接通</h1>
+          <h1 id="title">先看看能装什么</h1>
           <p class="lede">
-            这是界面的第一版骨架。接下来会在这里实现完整的引导流程：
-            选择目标、确认清单、安装、查看结果，再照着下一步做。
+            这是组件列表的第一版。完整的 5 步引导流程还在开发中；
+            现在先确认资源列表能正常加载。
           </p>
           <div class="status" role="status">
             <span class="dot" aria-hidden="true"></span>
             <span>窗口与本地资源已加载</span>
           </div>
+
+          <section class="catalog" aria-labelledby="catalog-title">
+            <div class="catalog-head">
+              <h2 id="catalog-title">可用组件</h2>
+              <span class="source-note" data-catalog-source aria-live="polite">正在读取资源列表…</span>
+            </div>
+            <ul class="component-list" data-component-list aria-live="polite"></ul>
+          </section>
         </section>
       </main>
 

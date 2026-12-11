@@ -148,6 +148,68 @@ h1 {
   box-shadow: 0 0 0 4px rgba(21, 128, 61, 0.15);
 }
 
+.catalog {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.catalog-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.catalog-head h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.source-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: right;
+}
+
+.source-note.is-example {
+  color: #92400e;
+}
+
+.component-list {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.component-item {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.component-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.component-summary {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.component-empty {
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .footer {
   display: flex;
   flex-wrap: wrap;

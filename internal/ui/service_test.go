@@ -1,12 +1,14 @@
-// 本文件负责：ui 服务的任务生命周期、事件与参数边界测试。
-// 全部使用注入的假安装器，不联网、不写环境变量、不依赖 Wails 运行时。
+// 本文件负责：ui 服务的目录、任务生命周期、事件与参数边界测试。
+// 目录测试使用内置示例清单；安装全部使用注入的假安装器，不联网、不写环境变量。
 
 package ui
 
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -20,14 +22,20 @@ type capturedEvent struct {
 	data interface{}
 }
 
+// installCall 记录假安装器收到的参数。
+type installCall struct {
+	req app.InstallRequest
+	raw []byte
+}
+
 // newTestService 构造一个带事件收集器的服务。
 func newTestService(t *testing.T, install installFunc) (*Service, *Controller, chan capturedEvent) {
 	t.Helper()
 	svc, ctrl, err := NewService(Config{
-		ManifestSource: "test-manifest.json",
-		EnvRoot:        t.TempDir(),
-		Downloads:      t.TempDir(),
-		BackupDir:      t.TempDir(),
+		IndexSource: "", // 空 = 内置示例清单
+		EnvRoot:     t.TempDir(),
+		Downloads:   t.TempDir(),
+		BackupDir:   t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("NewService 失败：%v", err)
@@ -58,7 +66,10 @@ func waitEvent(t *testing.T, events <-chan capturedEvent) capturedEvent {
 }
 
 // fakeInstallOK 是一个立即成功的假安装器。
-func fakeInstallOK(_ context.Context, req app.InstallRequest) (app.InstallResult, error) {
+func fakeInstallOK(_ context.Context, req app.InstallRequest, raw []byte) (app.InstallResult, error) {
+	if len(raw) == 0 {
+		return app.InstallResult{}, errors.New("组件清单为空")
+	}
 	return app.InstallResult{Component: req.Key, Version: "1.0.0"}, nil
 }
 
@@ -71,7 +82,7 @@ func TestServiceOnlyExposesFrontendAPI(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		got = append(got, typ.Method(i).Name)
 	}
-	want := []string{"CancelInstall", "CurrentTask", "StartInstall", "Version"}
+	want := []string{"CancelInstall", "CurrentTask", "GetComponent", "ListComponents", "StartInstall", "Version"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Service 导出方法 = %v，期望 %v（内部方法请放到 Controller）", got, want)
 	}
@@ -85,22 +96,78 @@ func TestVersion(t *testing.T) {
 	}
 }
 
-// TestStartInstallEmitsProgressAndDone 正常路径：进度按顺序上报，最后发出完成事件。
+// TestListComponentsAndGetComponent 内置示例清单能列出组件并读取详情。
+func TestListComponentsAndGetComponent(t *testing.T) {
+	svc, _, _ := newTestService(t, fakeInstallOK)
+
+	view, err := svc.ListComponents()
+	if err != nil {
+		t.Fatalf("ListComponents 失败：%v", err)
+	}
+	if view.Source.Kind != "embedded" || !view.Source.IsExample || view.Source.Note == "" {
+		t.Errorf("内置来源说明不符：%+v", view.Source)
+	}
+	if len(view.Categories) != 2 {
+		t.Errorf("分类数 = %d，期望 2", len(view.Categories))
+	}
+	if len(view.Components) != 2 {
+		t.Fatalf("组件数 = %d，期望 2", len(view.Components))
+	}
+	if view.Components[0].Key != "mingw" || len(view.Components[0].Aliases) == 0 {
+		t.Errorf("组件卡片不符：%+v", view.Components[0])
+	}
+
+	detail, err := svc.GetComponent("mingw")
+	if err != nil {
+		t.Fatalf("GetComponent 失败：%v", err)
+	}
+	if detail.Key != "mingw" || detail.Name == "" {
+		t.Errorf("组件详情不符：%+v", detail)
+	}
+	if detail.OfficialPage == "" || detail.License == "" {
+		t.Errorf("来源/许可证信息缺失：%+v", detail)
+	}
+	if !detail.RequiresSpaceFreePath {
+		t.Error("MinGW 示例应声明路径不能含空格")
+	}
+	if len(detail.Versions) != 1 {
+		t.Fatalf("版本数 = %d，期望 1", len(detail.Versions))
+	}
+	if !detail.Versions[0].Recommended {
+		t.Error("唯一版本应标记为推荐")
+	}
+	wantSupported := runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
+	if detail.Versions[0].Supported != wantSupported {
+		t.Errorf("平台支持 = %v，期望 %v", detail.Versions[0].Supported, wantSupported)
+	}
+	if wantSupported && detail.Versions[0].SizeBytes <= 0 {
+		t.Errorf("支持的平台应带有体积：%+v", detail.Versions[0])
+	}
+
+	if _, err := svc.GetComponent("missing"); !errors.Is(err, app.ErrComponentNotFound) {
+		t.Errorf("不存在的组件应返回 ErrComponentNotFound，得到 %v", err)
+	}
+	if _, err := svc.GetComponent("  "); !errors.Is(err, ErrInvalidOptions) {
+		t.Errorf("空组件名应返回 ErrInvalidOptions，得到 %v", err)
+	}
+}
+
+// TestStartInstallEmitsProgressAndDone 正常路径：目录解析出的清单被交给安装器，进度与完成事件按序上报。
 func TestStartInstallEmitsProgressAndDone(t *testing.T) {
-	requests := make(chan app.InstallRequest, 1)
-	fake := func(_ context.Context, req app.InstallRequest) (app.InstallResult, error) {
-		requests <- req
+	calls := make(chan installCall, 1)
+	fake := func(_ context.Context, req app.InstallRequest, raw []byte) (app.InstallResult, error) {
+		calls <- installCall{req: req, raw: raw}
 		if req.Progress == nil {
 			return app.InstallResult{}, errors.New("缺少进度回调")
 		}
 		req.Progress(app.Progress{Downloaded: 10, Total: 100})
 		req.Progress(app.Progress{Downloaded: 100, Total: 100})
 		return app.InstallResult{
-			Component:     "python",
-			Version:       "3.12.4",
-			Dir:           "/envs/python/3.12.4",
+			Component:     "mingw",
+			Version:       "16.2.0",
+			Dir:           "/envs/mingw/16.2.0",
 			Verified:      true,
-			VerifyVersion: "3.12.4",
+			VerifyVersion: "16.2.0",
 			EnvChanged:    true,
 			BackupFile:    "/backup/x.json",
 			PostNotes:     []string{"note"},
@@ -108,20 +175,23 @@ func TestStartInstallEmitsProgressAndDone(t *testing.T) {
 	}
 
 	svc, _, events := newTestService(t, fake)
-	info, err := svc.StartInstall(InstallOptions{Key: "python", Version: "3.12.4", Force: true})
+	info, err := svc.StartInstall(InstallOptions{Key: "mingw", Version: "16.2.0", Force: true})
 	if err != nil {
 		t.Fatalf("StartInstall 失败：%v", err)
 	}
-	if info.ID == "" || info.Key != "python" || info.Version != "3.12.4" {
+	if info.ID == "" || info.Key != "mingw" || info.Version != "16.2.0" {
 		t.Fatalf("任务信息不符：%+v", info)
 	}
 
-	req := <-requests
-	if req.Key != "python" || req.Version != "3.12.4" || !req.Force {
-		t.Errorf("传给 app 的参数不符：%+v", req)
+	call := <-calls
+	if call.req.Key != "mingw" || call.req.Version != "16.2.0" || !call.req.Force {
+		t.Errorf("传给 app 的参数不符：%+v", call.req)
 	}
-	if req.EnvRoot != svc.core.cfg.EnvRoot || req.ManifestSource != "test-manifest.json" {
-		t.Errorf("配置没有正确注入：%+v", req)
+	if call.req.EnvRoot != svc.core.cfg.EnvRoot || call.req.ManifestSource != "" {
+		t.Errorf("配置没有正确注入：%+v", call.req)
+	}
+	if len(call.raw) == 0 {
+		t.Error("安装器应收到底目录解析出的原始清单")
 	}
 
 	first := waitEvent(t, events)
@@ -150,7 +220,7 @@ func TestStartInstallEmitsProgressAndDone(t *testing.T) {
 	if !ok {
 		t.Fatalf("完成载荷类型 = %T", last.data)
 	}
-	if done.TaskID != info.ID || done.Result.Key != "python" || done.Result.Version != "3.12.4" {
+	if done.TaskID != info.ID || done.Result.Key != "mingw" || done.Result.Version != "16.2.0" {
 		t.Errorf("完成载荷不符：%+v", done)
 	}
 	if !done.Result.Verified || !done.Result.EnvChanged || len(done.Result.PostNotes) != 1 {
@@ -165,7 +235,7 @@ func TestStartInstallEmitsProgressAndDone(t *testing.T) {
 // TestStartInstallBusyAndCancel 忙时拒绝第二个任务；取消后发出取消事件且状态复位。
 func TestStartInstallBusyAndCancel(t *testing.T) {
 	started := make(chan struct{})
-	fake := func(ctx context.Context, _ app.InstallRequest) (app.InstallResult, error) {
+	fake := func(ctx context.Context, _ app.InstallRequest, _ []byte) (app.InstallResult, error) {
 		close(started)
 		<-ctx.Done()
 		return app.InstallResult{}, ctx.Err()
@@ -209,7 +279,6 @@ func TestStartInstallBusyAndCancel(t *testing.T) {
 	if state := svc.CurrentTask(); state.Active {
 		t.Errorf("取消后 CurrentTask 仍为活跃：%+v", state)
 	}
-	// 已结束的任务再次取消应当是幂等的
 	if err := svc.CancelInstall(info.ID); err != nil {
 		t.Errorf("重复取消应幂等，得到 %v", err)
 	}
@@ -218,14 +287,14 @@ func TestStartInstallBusyAndCancel(t *testing.T) {
 // TestShutdownCancelsActive 关停时取消正在进行的任务。
 func TestShutdownCancelsActive(t *testing.T) {
 	started := make(chan struct{})
-	fake := func(ctx context.Context, _ app.InstallRequest) (app.InstallResult, error) {
+	fake := func(ctx context.Context, _ app.InstallRequest, _ []byte) (app.InstallResult, error) {
 		close(started)
 		<-ctx.Done()
 		return app.InstallResult{}, ctx.Err()
 	}
 
 	svc, ctrl, events := newTestService(t, fake)
-	if _, err := svc.StartInstall(InstallOptions{Key: "python"}); err != nil {
+	if _, err := svc.StartInstall(InstallOptions{Key: "mingw"}); err != nil {
 		t.Fatalf("StartInstall 失败：%v", err)
 	}
 	select {
@@ -242,7 +311,7 @@ func TestShutdownCancelsActive(t *testing.T) {
 	}
 }
 
-// TestStartInstallValidation 覆盖参数与装配校验。
+// TestStartInstallValidation 覆盖参数、目录与装配校验。
 func TestStartInstallValidation(t *testing.T) {
 	t.Run("缺少 EnvRoot", func(t *testing.T) {
 		if _, _, err := NewService(Config{Downloads: t.TempDir(), BackupDir: t.TempDir()}); !errors.Is(err, ErrInvalidOptions) {
@@ -259,21 +328,6 @@ func TestStartInstallValidation(t *testing.T) {
 
 	t.Run("事件通道未就绪", func(t *testing.T) {
 		svc, _, err := NewService(Config{
-			ManifestSource: "m.json",
-			EnvRoot:        t.TempDir(),
-			Downloads:      t.TempDir(),
-			BackupDir:      t.TempDir(),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := svc.StartInstall(InstallOptions{Key: "python"}); !errors.Is(err, ErrNotReady) {
-			t.Errorf("期望 ErrNotReady，得到 %v", err)
-		}
-	})
-
-	t.Run("清单未配置", func(t *testing.T) {
-		svc, ctrl, err := NewService(Config{
 			EnvRoot:   t.TempDir(),
 			Downloads: t.TempDir(),
 			BackupDir: t.TempDir(),
@@ -281,9 +335,40 @@ func TestStartInstallValidation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := svc.StartInstall(InstallOptions{Key: "mingw"}); !errors.Is(err, ErrNotReady) {
+			t.Errorf("期望 ErrNotReady，得到 %v", err)
+		}
+	})
+
+	t.Run("组件不存在", func(t *testing.T) {
+		svc, _, _ := newTestService(t, fakeInstallOK)
+		if _, err := svc.StartInstall(InstallOptions{Key: "missing"}); !errors.Is(err, app.ErrComponentNotFound) {
+			t.Errorf("期望 ErrComponentNotFound，得到 %v", err)
+		}
+		if state := svc.CurrentTask(); state.Active {
+			t.Errorf("目录失败后不应留下活跃任务：%+v", state)
+		}
+	})
+
+	t.Run("索引加载失败", func(t *testing.T) {
+		svc, ctrl, err := NewService(Config{
+			IndexSource: filepath.Join(t.TempDir(), "missing.json"),
+			EnvRoot:     t.TempDir(),
+			Downloads:   t.TempDir(),
+			BackupDir:   t.TempDir(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		ctrl.AttachEmitter(func(string, ...interface{}) {})
-		if _, err := svc.StartInstall(InstallOptions{Key: "python"}); !errors.Is(err, ErrNotConfigured) {
-			t.Errorf("期望 ErrNotConfigured，得到 %v", err)
+		if _, err := svc.StartInstall(InstallOptions{Key: "mingw"}); err == nil {
+			t.Error("索引不可读时 StartInstall 应报错")
+		}
+		if _, err := svc.ListComponents(); err == nil {
+			t.Error("索引不可读时 ListComponents 应报错")
+		}
+		if state := svc.CurrentTask(); state.Active {
+			t.Errorf("目录失败后不应留下活跃任务：%+v", state)
 		}
 	})
 
@@ -297,12 +382,12 @@ func TestStartInstallValidation(t *testing.T) {
 
 // TestPanicBecomesFailure 后台 panic 必须转为失败事件，而不是让进程退出。
 func TestPanicBecomesFailure(t *testing.T) {
-	fake := func(context.Context, app.InstallRequest) (app.InstallResult, error) {
+	fake := func(context.Context, app.InstallRequest, []byte) (app.InstallResult, error) {
 		panic("boom")
 	}
 
 	svc, _, events := newTestService(t, fake)
-	if _, err := svc.StartInstall(InstallOptions{Key: "python"}); err != nil {
+	if _, err := svc.StartInstall(InstallOptions{Key: "mingw"}); err != nil {
 		t.Fatalf("StartInstall 失败：%v", err)
 	}
 

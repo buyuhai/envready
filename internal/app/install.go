@@ -68,6 +68,28 @@ func Install(ctx context.Context, req InstallRequest) (InstallResult, error) {
 	if err != nil {
 		return InstallResult{}, err
 	}
+	return InstallFromManifest(ctx, req, raw)
+}
+
+// InstallFromManifest 使用已经加载的组件清单字节执行安装。
+//
+// 供已经拿到清单的调用方（组件目录、缓存）复用同一条安装流水线；
+// 这样前端不需要、也不能指定清单地址或路径。
+//
+// 失败：清单为空或不合法、平台不支持、安装失败、自检失败（已回滚）、环境变量写入失败。
+// 副作用：与 Install 相同。
+func InstallFromManifest(ctx context.Context, req InstallRequest, raw []byte) (InstallResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(raw) == 0 {
+		return InstallResult{}, fmt.Errorf("%w: 组件清单为空", manifest.ErrInvalidManifest)
+	}
+	return installParsed(ctx, req, raw)
+}
+
+// installParsed 是 Install 与 InstallFromManifest 共用的后半段。
+func installParsed(ctx context.Context, req InstallRequest, raw []byte) (InstallResult, error) {
 	c, err := manifest.ParseComponent(raw)
 	if err != nil {
 		return InstallResult{}, err

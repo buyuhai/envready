@@ -1,9 +1,9 @@
-// 本文件负责：实现界面与内核之间的绑定服务：启动安装、上报进度、取消与结果事件。
+// 本文件负责：实现界面与内核之间的绑定服务：组件目录、启动安装、进度、取消与结果事件。
 // 边界：不做下载/解压/环境变量规则（都在 app 与更下层）；不直接依赖 Wails 运行时
 // （事件发射器由 internal/gui 注入，因此本包可以在没有图形库的环境里测试）。
 //
 // 安全约束：前端只能选择"装哪个组件、哪个版本、是否覆盖"，不能指定清单地址或任何路径；
-// 这些值由桌面壳通过 Config 注入。否则一个被篡改的前端页面就能把下载指向任意地址。
+// 目录来源由桌面壳通过 Config 注入。否则一个被篡改的前端页面就能把下载指向任意地址。
 
 package ui
 
@@ -13,11 +13,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 
 	"github.com/buyuhai/envready/internal/app"
 	"github.com/buyuhai/envready/internal/buildinfo"
+	"github.com/buyuhai/envready/internal/component"
 )
 
 // 事件名。前端通过 window.runtime.EventsOn 订阅；改动等于改协议，必须同步前端。
@@ -39,20 +41,77 @@ var (
 	ErrBusy = errors.New("已有安装任务正在进行")
 	// ErrNotReady 表示界面事件通道尚未就绪（通常说明 OnStartup 还没执行）。
 	ErrNotReady = errors.New("界面事件通道尚未就绪")
-	// ErrNotConfigured 表示组件清单尚未配置，无法开始安装。
-	ErrNotConfigured = errors.New("组件清单尚未配置")
 )
 
-// Config 是桌面壳注入的安装配置，前端不能修改。
+// Config 是桌面壳注入的配置，前端不能修改。
 type Config struct {
-	// ManifestSource 是组件清单：本地路径或 https 地址。
-	ManifestSource string
+	// IndexSource 是组件索引：本地路径或 https 地址；为空时使用内置示例清单。
+	IndexSource string
 	// EnvRoot 是环境根目录（用户资产）。
 	EnvRoot string
 	// Downloads 是安装包缓存目录。
 	Downloads string
 	// BackupDir 是环境变量备份目录。
 	BackupDir string
+}
+
+// CatalogSource 描述当前组件目录的来源；界面必须把它显示出来。
+type CatalogSource struct {
+	Kind        string `json:"kind"`
+	Description string `json:"description"`
+	UpdatedAt   string `json:"updatedAt"`
+	IsExample   bool   `json:"isExample"`
+	Note        string `json:"note"`
+}
+
+// Category 是组件分类。
+type Category struct {
+	Key   string `json:"key"`
+	Name  string `json:"name"`
+	Order int    `json:"order"`
+	Intro string `json:"intro"`
+}
+
+// CatalogView 是组件列表的完整返回。
+type CatalogView struct {
+	Source     CatalogSource   `json:"source"`
+	Categories []Category      `json:"categories"`
+	Components []ComponentCard `json:"components"`
+}
+
+// ComponentCard 是组件列表里的一个卡片（不含版本细节）。
+type ComponentCard struct {
+	Key       string   `json:"key"`
+	Name      string   `json:"name"`
+	Category  string   `json:"category"`
+	Summary   string   `json:"summary"`
+	Aliases   []string `json:"aliases"`
+	Supported bool     `json:"supported"`
+}
+
+// ComponentDetail 是单个组件的详情（版本、体积、说明）。
+type ComponentDetail struct {
+	Key                   string        `json:"key"`
+	Name                  string        `json:"name"`
+	Category              string        `json:"category"`
+	Summary               string        `json:"summary"`
+	NotesForUser          string        `json:"notesForUser"`
+	License               string        `json:"license"`
+	OfficialPage          string        `json:"officialPage"`
+	RequiresSpaceFreePath bool          `json:"requiresSpaceFreePath"`
+	Versions              []VersionCard `json:"versions"`
+}
+
+// VersionCard 是一个版本的展示信息（只针对当前平台）。
+type VersionCard struct {
+	Version     string   `json:"version"`
+	Label       string   `json:"label"`
+	ReleasedAt  string   `json:"releasedAt"`
+	Recommended bool     `json:"recommended"`
+	Supported   bool     `json:"supported"`
+	SizeBytes   int64    `json:"sizeBytes"`
+	InstallKind string   `json:"installKind"`
+	PostNotes   []string `json:"postNotes"`
 }
 
 // InstallOptions 是前端唯一能提交的安装参数。
@@ -123,7 +182,7 @@ type Cancelled struct {
 }
 
 // installFunc 是安装操作的抽象，测试可注入假实现。
-type installFunc func(context.Context, app.InstallRequest) (app.InstallResult, error)
+type installFunc func(context.Context, app.InstallRequest, []byte) (app.InstallResult, error)
 
 // Service 是唯一交给 Wails Bind 的对象；它的导出方法都会成为前端 API。
 type Service struct {
@@ -144,6 +203,12 @@ type core struct {
 	mu     sync.Mutex
 	emit   func(name string, data ...interface{})
 	active *activeTask
+
+	// catalogMu 保护目录与组件清单缓存；它独立于任务锁，
+	// 避免网络请求期间阻塞进度/取消操作。
+	catalogMu  sync.Mutex
+	catalog    *app.Catalog
+	components map[string]cachedComponent
 }
 
 // activeTask 是一次进行中的安装。
@@ -152,12 +217,18 @@ type activeTask struct {
 	cancel context.CancelFunc
 }
 
+// cachedComponent 是已加载的组件清单（原始字节 + 解析结果）。
+type cachedComponent struct {
+	raw    []byte
+	parsed *component.Component
+}
+
 // NewService 创建一个绑定服务与一个仅给桌面壳使用的控制器。
 //
 // 失败：EnvRoot / Downloads / BackupDir 为空（说明桌面壳装配不完整）。
 // 副作用：无；不会创建目录或开始任何任务。
 func NewService(cfg Config) (*Service, *Controller, error) {
-	cfg.ManifestSource = strings.TrimSpace(cfg.ManifestSource)
+	cfg.IndexSource = strings.TrimSpace(cfg.IndexSource)
 	cfg.EnvRoot = strings.TrimSpace(cfg.EnvRoot)
 	cfg.Downloads = strings.TrimSpace(cfg.Downloads)
 	cfg.BackupDir = strings.TrimSpace(cfg.BackupDir)
@@ -171,7 +242,11 @@ func NewService(cfg Config) (*Service, *Controller, error) {
 		return nil, nil, fmt.Errorf("%w: 缺少备份目录", ErrInvalidOptions)
 	}
 
-	c := &core{cfg: cfg, install: app.Install}
+	c := &core{
+		cfg:        cfg,
+		install:    app.InstallFromManifest,
+		components: make(map[string]cachedComponent),
+	}
 	return &Service{core: c}, &Controller{core: c}, nil
 }
 
@@ -180,17 +255,128 @@ func (s *Service) Version() string {
 	return buildinfo.Version
 }
 
+// ListComponents 返回组件目录（索引里的分类与卡片）。
+//
+// 失败：目录来源读取/解析失败。
+// 副作用：首次调用可能发起一次 HTTPS 请求；结果会被缓存。
+func (s *Service) ListComponents() (CatalogView, error) {
+	c := s.core
+	c.catalogMu.Lock()
+	defer c.catalogMu.Unlock()
+
+	cat, err := c.catalogLocked(context.Background())
+	if err != nil {
+		return CatalogView{}, fmt.Errorf("读取组件目录失败：%w", err)
+	}
+
+	view := CatalogView{
+		Source: CatalogSource{
+			Kind:        string(cat.Source.Kind),
+			Description: cat.Source.Description,
+			UpdatedAt:   cat.Source.UpdatedAt,
+			IsExample:   cat.Source.IsExample,
+			Note:        cat.Source.Note,
+		},
+		Categories: make([]Category, 0, len(cat.Index.Categories)),
+		Components: make([]ComponentCard, 0, len(cat.Index.Components)),
+	}
+	for _, category := range cat.Index.Categories {
+		view.Categories = append(view.Categories, Category{
+			Key:   category.Key,
+			Name:  category.Name,
+			Order: category.Order,
+			Intro: category.Intro,
+		})
+	}
+	for _, entry := range cat.Index.Components {
+		view.Components = append(view.Components, ComponentCard{
+			Key:       entry.Key,
+			Name:      entry.Name,
+			Category:  entry.Category,
+			Summary:   entry.Summary,
+			Aliases:   entry.Aliases,
+			Supported: entry.Supported,
+		})
+	}
+	return view, nil
+}
+
+// GetComponent 返回单个组件的详情（版本、体积、说明）。
+//
+// 失败：组件名缺失、组件不存在/不可用、清单读取或校验失败。
+// 副作用：首次读取某组件时可能发起一次 HTTPS 请求；结果会被缓存。
+func (s *Service) GetComponent(key string) (ComponentDetail, error) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return ComponentDetail{}, fmt.Errorf("%w: 缺少组件名", ErrInvalidOptions)
+	}
+
+	c := s.core
+	c.catalogMu.Lock()
+	defer c.catalogMu.Unlock()
+
+	cat, err := c.catalogLocked(context.Background())
+	if err != nil {
+		return ComponentDetail{}, fmt.Errorf("读取组件目录失败：%w", err)
+	}
+	entry, ok := cat.Index.Find(k)
+	if !ok {
+		return ComponentDetail{}, fmt.Errorf("%w: %s", app.ErrComponentNotFound, k)
+	}
+	if !entry.Supported {
+		return ComponentDetail{}, fmt.Errorf("%w: %s", app.ErrComponentUnsupported, k)
+	}
+	_, parsed, err := c.componentLocked(context.Background(), cat, k)
+	if err != nil {
+		return ComponentDetail{}, err
+	}
+
+	detail := ComponentDetail{
+		Key:                   parsed.Key,
+		Name:                  parsed.Name,
+		Category:              entry.Category,
+		Summary:               entry.Summary,
+		NotesForUser:          parsed.NotesForUser,
+		License:               parsed.License,
+		OfficialPage:          parsed.Official.Page,
+		RequiresSpaceFreePath: parsed.Requirements.SpaceFreePath,
+		Versions:              make([]VersionCard, 0, len(parsed.Versions)),
+	}
+	if detail.Name == "" {
+		detail.Name = entry.Name
+	}
+
+	recommended := ""
+	if rec, ok := parsed.RecommendedVersion(); ok {
+		recommended = rec.Version
+	}
+	for i := range parsed.Versions {
+		v := &parsed.Versions[i]
+		card := VersionCard{
+			Version:     v.Version,
+			Label:       v.DisplayLabel(),
+			ReleasedAt:  v.ReleasedAt,
+			Recommended: v.Version == recommended,
+			PostNotes:   v.PostNotes,
+		}
+		if plat, ok := v.PlatformFor(runtime.GOOS, runtime.GOARCH); ok {
+			card.Supported = true
+			card.SizeBytes = plat.Size
+			card.InstallKind = string(plat.InstallKind)
+		}
+		detail.Versions = append(detail.Versions, card)
+	}
+	return detail, nil
+}
+
 // StartInstall 启动一次安装并立即返回任务信息；结果通过事件上报。
 //
-// 失败：缺少组件名、清单未配置、事件通道未就绪、已有任务在进行、任务编号生成失败。
+// 失败：缺少组件名、事件通道未就绪、已有任务在进行、组件不存在、清单读取失败。
 // 副作用：启动一个后台 goroutine，可能下载安装包并修改环境变量（由 app 负责）。
 func (s *Service) StartInstall(opts InstallOptions) (TaskInfo, error) {
 	key := strings.TrimSpace(opts.Key)
 	if key == "" {
 		return TaskInfo{}, fmt.Errorf("%w: 缺少组件名", ErrInvalidOptions)
-	}
-	if s.core.cfg.ManifestSource == "" {
-		return TaskInfo{}, ErrNotConfigured
 	}
 
 	c := s.core
@@ -204,7 +390,6 @@ func (s *Service) StartInstall(opts InstallOptions) (TaskInfo, error) {
 		c.mu.Unlock()
 		return TaskInfo{}, fmt.Errorf("%w: %s", ErrBusy, busyKey)
 	}
-
 	id, err := newTaskID()
 	if err != nil {
 		c.mu.Unlock()
@@ -215,7 +400,20 @@ func (s *Service) StartInstall(opts InstallOptions) (TaskInfo, error) {
 	c.active = &activeTask{info: info, cancel: cancel}
 	c.mu.Unlock()
 
-	go c.runInstall(ctx, cancel, info, opts)
+	// 先取到清单再启动 goroutine：清单缺失/哈希不符属于"还没开始就失败"，
+	// 应该同步返回给前端，而不是发一个失败事件。
+	raw, _, err := c.component(ctx, key)
+	if err != nil {
+		cancel()
+		c.finish(id)
+		return TaskInfo{}, err
+	}
+	if ctx.Err() != nil {
+		c.finish(id)
+		return TaskInfo{}, ctx.Err()
+	}
+
+	go c.runInstall(ctx, cancel, info, opts, raw)
 	return info, nil
 }
 
@@ -291,11 +489,49 @@ func (c *Controller) Shutdown() {
 	}
 }
 
+// catalogLocked 加载并缓存索引；调用方必须持有 catalogMu。
+func (c *core) catalogLocked(ctx context.Context) (*app.Catalog, error) {
+	if c.catalog != nil {
+		return c.catalog, nil
+	}
+	cat, err := app.LoadCatalog(ctx, c.cfg.IndexSource, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.catalog = cat
+	return cat, nil
+}
+
+// component 加载并缓存组件清单；可能发起网络请求，因此单独用 catalogMu 保护。
+func (c *core) component(ctx context.Context, key string) ([]byte, *component.Component, error) {
+	c.catalogMu.Lock()
+	defer c.catalogMu.Unlock()
+
+	cat, err := c.catalogLocked(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取组件目录失败：%w", err)
+	}
+	return c.componentLocked(ctx, cat, key)
+}
+
+// componentLocked 调用方必须持有 catalogMu。
+func (c *core) componentLocked(ctx context.Context, cat *app.Catalog, key string) ([]byte, *component.Component, error) {
+	if cached, ok := c.components[key]; ok {
+		return cached.raw, cached.parsed, nil
+	}
+	raw, parsed, err := cat.Component(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.components[key] = cachedComponent{raw: raw, parsed: parsed}
+	return raw, parsed, nil
+}
+
 // runInstall 执行一次安装并把结果转成事件。
 //
 // 失败：错误通过 EventFailed 上报；上下文取消通过 EventCancelled 上报。
-// 副作用：调用 app.Install（下载、解压、写环境变量）。
-func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info TaskInfo, opts InstallOptions) {
+// 副作用：调用 app.InstallFromManifest（下载、解压、写环境变量）。
+func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info TaskInfo, opts InstallOptions, raw []byte) {
 	defer cancel()
 	defer func() {
 		if r := recover(); r != nil {
@@ -309,13 +545,12 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 	}()
 
 	req := app.InstallRequest{
-		Key:            info.Key,
-		Version:        info.Version,
-		ManifestSource: c.cfg.ManifestSource,
-		EnvRoot:        c.cfg.EnvRoot,
-		Downloads:      c.cfg.Downloads,
-		BackupDir:      c.cfg.BackupDir,
-		Force:          opts.Force,
+		Key:       info.Key,
+		Version:   info.Version,
+		EnvRoot:   c.cfg.EnvRoot,
+		Downloads: c.cfg.Downloads,
+		BackupDir: c.cfg.BackupDir,
+		Force:     opts.Force,
 		Progress: func(p app.Progress) {
 			if ctx.Err() != nil {
 				return
@@ -330,7 +565,7 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 		},
 	}
 
-	res, err := c.install(ctx, req)
+	res, err := c.install(ctx, req, raw)
 	if err != nil {
 		c.finish(info.ID)
 		if errors.Is(err, context.Canceled) {

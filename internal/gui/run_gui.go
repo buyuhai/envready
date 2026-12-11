@@ -31,12 +31,12 @@ func run() error {
 	}
 
 	svc, ctrl, err := ui.NewService(ui.Config{
-		// 开发期入口：S5 接入云端清单前，用环境变量指定一个组件清单。
-		// 这个值只由桌面壳读取，前端无法自行设置。
-		ManifestSource: strings.TrimSpace(os.Getenv("ENVREADY_MANIFEST")),
-		EnvRoot:        layout.EnvRoot,
-		Downloads:      layout.DownloadsDir(),
-		BackupDir:      layout.BackupDir(),
+		// 开发期入口：S5 接入云端清单前，用环境变量指定组件索引（本地路径或 https）。
+		// 为空时使用内置示例清单。这个值只由桌面壳读取，前端无法自行设置。
+		IndexSource: strings.TrimSpace(os.Getenv("ENVREADY_INDEX")),
+		EnvRoot:     layout.EnvRoot,
+		Downloads:   layout.DownloadsDir(),
+		BackupDir:   layout.BackupDir(),
 	})
 	if err != nil {
 		return fmt.Errorf("初始化界面服务失败：%w", err)

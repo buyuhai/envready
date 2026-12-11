@@ -1,8 +1,9 @@
 // 本文件负责：界面骨架的最小前端逻辑。
 //
-// 目前做两件事：
+// 目前做三件事：
 //   1. 标记"脚本已经执行"，供后续健康检查区分"页面加载了"与"脚本真的跑起来了"；
-//   2. 调用 Wails 绑定层读取程序版本，证明前端与 Go 服务的绑定确实生效。
+//   2. 调用 Wails 绑定层读取程序版本，证明前端与 Go 服务的绑定确实生效；
+//   3. 读取组件目录并渲染成只读列表（第一版组件列表，不含安装按钮）。
 document.documentElement.dataset.frontendReady = "true";
 
 (async function showVersion() {
@@ -11,7 +12,6 @@ document.documentElement.dataset.frontendReady = "true";
     return;
   }
   if (!window.go || !window.go.ui || !window.go.ui.Service) {
-    // 绑定不可用（例如直接用浏览器打开这个文件）时不要让占位文本永远停在"正在读取"。
     el.textContent = "程序版本未知";
     return;
   }
@@ -20,8 +20,62 @@ document.documentElement.dataset.frontendReady = "true";
     const version = await window.go.ui.Service.Version();
     el.textContent = "程序版本 " + (version === "dev" ? "开发版" : version);
   } catch (err) {
-    // 不把技术错误展示给用户，但也不能假装读取成功。
     el.textContent = "程序版本未知";
     console.warn("读取程序版本失败", err);
+  }
+})();
+
+(async function showCatalog() {
+  const list = document.querySelector("[data-component-list]");
+  const source = document.querySelector("[data-catalog-source]");
+  if (!list || !source) {
+    return;
+  }
+  if (!window.go || !window.go.ui || !window.go.ui.Service || !window.go.ui.Service.ListComponents) {
+    source.textContent = "资源列表不可用";
+    return;
+  }
+
+  try {
+    const view = await window.go.ui.Service.ListComponents();
+    const src = view.source || {};
+    let note = src.description || "资源列表";
+    if (src.note) {
+      note += "：" + src.note;
+    }
+    source.textContent = note;
+    source.classList.toggle("is-example", Boolean(src.isExample));
+
+    list.replaceChildren();
+    const components = view.components || [];
+    if (components.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "component-empty";
+      empty.textContent = "资源列表里暂时没有组件。";
+      list.append(empty);
+      return;
+    }
+
+    for (const component of components) {
+      const item = document.createElement("li");
+      item.className = "component-item";
+
+      const name = document.createElement("div");
+      name.className = "component-name";
+      name.textContent = component.name || component.key || "未命名组件";
+      item.append(name);
+
+      if (component.summary) {
+        const summary = document.createElement("div");
+        summary.className = "component-summary";
+        summary.textContent = component.summary;
+        item.append(summary);
+      }
+      list.append(item);
+    }
+  } catch (err) {
+    source.textContent = "资源列表加载失败";
+    source.classList.remove("is-example");
+    console.warn("读取资源列表失败", err);
   }
 })();

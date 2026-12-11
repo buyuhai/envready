@@ -129,7 +129,8 @@ CI 已在三平台构建图形界面；Linux 会自动安装 GTK/WebKit 开发�
 | `main.go` / `wails.json` | Wails CLI 的构建入口与配置（CLI 只认项目根目录的 main 包） |
 | `internal/` | 按职责分包，见下表 |
 | `frontend/` | 界面资源，编译时 embed 进主程序 |
-| `assets/manifests/` | 示例清单——可直接跑通的真实示例 |
+| `assets/manifests/` | 内置示例索引与组件清单（编译进二进制，作为默认组件目录） |
+| `assets/embed.go` | 用 `go:embed` 提供内置清单快照 |
 | `assets/icons/` | 程序图标源文件（PNG / ICO，与 `build/` 下的打包副本一致） |
 | `build/` | Wails 打包资源：图标、Windows 清单；`build/bin/` 为产物 |
 | `tools/` | 清单抓取 / 巡检 / 生成脚本（S5） |
@@ -145,22 +146,22 @@ CI 已在三平台构建图形界面；Linux 会自动安装 GTK/WebKit 开发�
 | --- | --- |
 | `paths` ✅ | 三平台目录推导；APP_ROOT（可更新）与 ENV_ROOT（用户资产）严格分离 |
 | `component` ✅ | 组件 / 版本 / 平台数据模型与字段自洽校验 |
-| `manifest` ✅ | 清单解析与 schema 版本闸门 |
+| `manifest` ✅ | 索引 / 组件清单解析与 schema 版本闸门 |
 | `download` ✅ | 多镜像测速、断点续传、分层超时、边下边算校验和 |
 | `archive` ✅ | 文件头识别与安全解压（拒绝路径穿越与符号链接） |
 | `install` ✅ | 安装引擎：布局、原子落盘、安装记录、自检与冒烟、空格策略 |
 | `envvar` ✅ | 环境变量写入与回滚（Windows 注册表 / Unix rc 幂等块） |
-| `app` ✅ | 编排层：`fetch` / `install` 的单一入口 |
+| `app` ✅ | 编排层：`fetch` / `install` 与组件目录的单一入口 |
 | `gui` ✅ | Wails 窗口装配与启动参数；GUI 代码用 `gui` 构建标签隔离 |
 | `buildinfo` ✅ | 构建期注入的版本信息 |
 | `logging` ⏳ | 操作记录与诊断日志 |
 | `detect` ⏳ | 检测本机已有环境 |
-| `ui` ✅ | Wails 绑定层：安装、进度事件、取消、当前任务；不依赖 Wails 运行时 |
+| `ui` ✅ | Wails 绑定层：版本、组件列表/详情、安装、进度事件、取消、当前任务；不依赖 Wails 运行时 |
 | `i18n` ⏳ | 文案 |
 | `update` ⏳ | 自更新（S4） |
 
 依赖方向是单向的：
-`gui → ui → app → {update, install, detect, manifest} → {download, archive, envvar, paths, component, logging}`。
+`gui → ui → app → {update, install, detect, manifest} → {download, archive, envvar, paths, component, assets, logging}`。
 反向依赖视为设计事故（见 [设计文档/01-工程结构与代码规范.md](设计文档/01-工程结构与代码规范.md)）。
 
 ---
@@ -169,7 +170,8 @@ CI 已在三平台构建图形界面；Linux 会自动安装 GTK/WebKit 开发�
 
 - 安装方式只支持 `install_kind=archive`；`installer / portable / npm` 尚未实现
 - 还没有 `uninstall`
-- 图形界面处于 S3 接入阶段：目前只有窗口骨架，5 步引导流程尚未实现
+- 图形界面目前能列出组件；5 步引导流程尚未实现
+- 组件目录目前使用内置示例清单（云端清单与生产快照在 S5 接入）
 - Windows 已完整验证；macOS / Linux 只实现了环境变量写入，安装流程未在真机跑通
 - **MinGW 不能装在含空格的路径下**（`ld.exe` 不给内部路径加引号）
 - 解压暂不支持符号链接与硬链接（安全考虑一律拒绝）；macOS 的 `.app` 依赖链接，属 macOS 支持的前置任务
