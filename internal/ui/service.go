@@ -32,6 +32,8 @@ const (
 	EventFailed = "envready:install:failed"
 	// EventCancelled 是用户取消事件（不是错误）。
 	EventCancelled = "envready:install:cancelled"
+	// EventPhase 是安装阶段事件（准备 / 下载 / 解压 / 检查 / 设置）。
+	EventPhase = "envready:install:phase"
 )
 
 var (
@@ -130,14 +132,16 @@ type ComponentDetail struct {
 
 // VersionCard 是一个版本的展示信息（只针对当前平台）。
 type VersionCard struct {
-	Version     string   `json:"version"`
-	Label       string   `json:"label"`
-	ReleasedAt  string   `json:"releasedAt"`
-	Recommended bool     `json:"recommended"`
-	Supported   bool     `json:"supported"`
-	SizeBytes   int64    `json:"sizeBytes"`
-	InstallKind string   `json:"installKind"`
-	PostNotes   []string `json:"postNotes"`
+	Version       string   `json:"version"`
+	Label         string   `json:"label"`
+	ReleasedAt    string   `json:"releasedAt"`
+	Recommended   bool     `json:"recommended"`
+	Supported     bool     `json:"supported"`
+	SizeBytes     int64    `json:"sizeBytes"`
+	InstallKind   string   `json:"installKind"`
+	PostNotes     []string `json:"postNotes"`
+	VerifyCommand string   `json:"verifyCommand"`
+	VerifyArgs    []string `json:"verifyArgs"`
 }
 
 // InstallOptions 是前端唯一能提交的安装参数。
@@ -189,6 +193,7 @@ type InstallResult struct {
 // Done 是安装成功事件的载荷。
 type Done struct {
 	TaskID string        `json:"taskId"`
+	Key    string        `json:"key"`
 	Result InstallResult `json:"result"`
 }
 
@@ -198,6 +203,7 @@ type Done struct {
 type Failure struct {
 	TaskID  string `json:"taskId"`
 	Key     string `json:"key"`
+	Phase   string `json:"phase"`
 	Message string `json:"message"`
 }
 
@@ -205,6 +211,19 @@ type Failure struct {
 type Cancelled struct {
 	TaskID string `json:"taskId"`
 	Key    string `json:"key"`
+	Phase  string `json:"phase"`
+}
+
+// PhaseEvent 是安装阶段事件的载荷。
+type PhaseEvent struct {
+	TaskID string `json:"taskId"`
+	Key    string `json:"key"`
+	Phase  string `json:"phase"`
+}
+
+// Environment 是界面需要展示的环境信息。
+type Environment struct {
+	EnvRoot string `json:"envRoot"`
 }
 
 // installFunc 是安装操作的抽象，测试可注入假实现。
@@ -280,6 +299,11 @@ func NewService(cfg Config) (*Service, *Controller, error) {
 // Version 返回程序版本号（构建时注入；未注入时为 dev）。
 func (s *Service) Version() string {
 	return buildinfo.Version
+}
+
+// Environment 返回环境根目录，供确认页展示"装在哪"。
+func (s *Service) Environment() Environment {
+	return Environment{EnvRoot: s.core.cfg.EnvRoot}
 }
 
 // ListComponents 返回组件目录（索引里的分类、卡片与当前状态）。
@@ -435,6 +459,10 @@ func (s *Service) GetComponent(key string) (ComponentDetail, error) {
 			card.Supported = true
 			card.SizeBytes = plat.Size
 			card.InstallKind = string(plat.InstallKind)
+		}
+		if v.Verify != nil {
+			card.VerifyCommand = v.Verify.Command
+			card.VerifyArgs = v.Verify.Args
 		}
 		detail.Versions = append(detail.Versions, card)
 	}
@@ -642,6 +670,7 @@ func (c *core) componentLocked(ctx context.Context, cat *app.Catalog, key string
 // 失败：错误通过 EventFailed 上报；上下文取消通过 EventCancelled 上报。
 // 副作用：调用 app.InstallFromManifest（下载、解压、写环境变量）。
 func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info TaskInfo, opts InstallOptions, raw []byte) {
+	currentPhase := string(app.PhasePrepare)
 	defer cancel()
 	defer func() {
 		if r := recover(); r != nil {
@@ -649,6 +678,7 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 			c.emitEvent(EventFailed, Failure{
 				TaskID:  info.ID,
 				Key:     info.Key,
+				Phase:   currentPhase,
 				Message: fmt.Sprintf("安装过程中发生内部错误：%v", r),
 			})
 		}
@@ -661,6 +691,14 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 		Downloads: c.cfg.Downloads,
 		BackupDir: c.cfg.BackupDir,
 		Force:     opts.Force,
+		OnPhase: func(p app.Phase) {
+			currentPhase = string(p)
+			c.emitEvent(EventPhase, PhaseEvent{
+				TaskID: info.ID,
+				Key:    info.Key,
+				Phase:  currentPhase,
+			})
+		},
 		Progress: func(p app.Progress) {
 			if ctx.Err() != nil {
 				return
@@ -679,12 +717,17 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 	if err != nil {
 		c.finish(info.ID)
 		if errors.Is(err, context.Canceled) {
-			c.emitEvent(EventCancelled, Cancelled{TaskID: info.ID, Key: info.Key})
+			c.emitEvent(EventCancelled, Cancelled{
+				TaskID: info.ID,
+				Key:    info.Key,
+				Phase:  currentPhase,
+			})
 			return
 		}
 		c.emitEvent(EventFailed, Failure{
 			TaskID:  info.ID,
 			Key:     info.Key,
+			Phase:   currentPhase,
 			Message: err.Error(),
 		})
 		return
@@ -693,6 +736,7 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 	c.finish(info.ID)
 	c.emitEvent(EventDone, Done{
 		TaskID: info.ID,
+		Key:    info.Key,
 		Result: InstallResult{
 			Key:           res.Component,
 			Version:       res.Version,

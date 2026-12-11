@@ -1,8 +1,9 @@
 <!DOCTYPE html>
 <!--
-  本文件负责：界面骨架入口。
-  当前阶段只验证"Wails 窗口 + 本地资源加载"这条链路；
-  真正的 5 步引导流程在 S3 后续任务中实现。
+  本文件负责：EnvReady 的 5 步引导界面（选目标 → 确认 → 安装 → 结果 → 下一步）。
+
+  边界：只做界面与 Wails 绑定的调用；组件目录、安装、检测都在 Go 侧完成。
+  文字要求见设计文档 08：用日常用语，不把技术错误直接抛给用户。
 -->
 <html lang="zh-CN">
   <head>
@@ -22,25 +23,98 @@
       </header>
 
       <main class="stage-main">
-        <section class="card" aria-labelledby="title">
-          <p class="eyebrow">环境就绪</p>
-          <h1 id="title">先看看能装什么</h1>
-          <p class="lede">
-            这是组件列表的第一版。完整的 5 步引导流程还在开发中；
-            现在先确认资源列表能正常加载。
-          </p>
-          <div class="status" role="status">
-            <span class="dot" aria-hidden="true"></span>
-            <span>窗口与本地资源已加载</span>
-          </div>
+        <section class="wizard card" aria-label="EnvReady 安装向导">
+          <header class="wizard-head">
+            <ol class="stepper" aria-label="安装步骤">
+              <li data-step-dot="1"><span class="step-index">1</span>选目标</li>
+              <li data-step-dot="2"><span class="step-index">2</span>确认</li>
+              <li data-step-dot="3"><span class="step-index">3</span>安装</li>
+              <li data-step-dot="4"><span class="step-index">4</span>结果</li>
+              <li data-step-dot="5"><span class="step-index">5</span>下一步</li>
+            </ol>
+            <span class="source-note" data-catalog-source aria-live="polite">正在读取资源列表…</span>
+          </header>
 
-          <section class="catalog" aria-labelledby="catalog-title">
-            <div class="catalog-head">
-              <h2 id="catalog-title">可用组件</h2>
-              <span class="source-note" data-catalog-source aria-live="polite">正在读取资源列表…</span>
+          <section class="screen" data-screen="goal">
+            <p class="eyebrow">第 1 步</p>
+            <h1>你想学什么？</h1>
+            <p class="lede">
+              选一个方向，我们会为你准备好对应的环境。不知道也没关系，
+              可以先按最常见的课程需求来。
+            </p>
+            <div class="goal-grid" data-goal-grid>
+              <p class="placeholder">正在读取组件列表…</p>
             </div>
-            <ul class="component-list" data-component-list aria-live="polite"></ul>
+            <button class="goal-unknown" type="button" data-action="unknown">
+              <strong>我不知道，帮我选</strong>
+              <span>按最常见的课程需求推荐</span>
+            </button>
           </section>
+
+          <section class="screen" data-screen="confirm" hidden>
+            <p class="eyebrow">第 2 步</p>
+            <h2>我们会为你准备这些</h2>
+            <p class="lede" data-confirm-note hidden></p>
+            <ul class="confirm-list" data-confirm-list></ul>
+            <div class="summary-row">
+              <span>合计约 <strong data-total-size>—</strong></span>
+              <span>保存位置：<code data-env-root>—</code></span>
+            </div>
+            <div class="actions">
+              <button class="button secondary" type="button" data-action="back-goal">返回</button>
+              <button class="button primary" type="button" data-action="start-install">开始</button>
+            </div>
+          </section>
+
+          <section class="screen" data-screen="install" hidden>
+            <p class="eyebrow">第 3 步</p>
+            <h2 data-install-title>正在准备…</h2>
+            <p class="lede" data-install-phase aria-live="polite">马上开始。</p>
+            <div
+              class="progress"
+              role="progressbar"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow="0"
+              data-progress
+            >
+              <div class="progress-bar" data-progress-bar></div>
+            </div>
+            <p class="progress-text" data-progress-text aria-live="polite">—</p>
+            <p class="queue-text" data-queue-text></p>
+            <div class="actions">
+              <button class="button secondary" type="button" data-action="cancel">取消</button>
+            </div>
+          </section>
+
+          <section class="screen" data-screen="result" hidden>
+            <p class="eyebrow">第 4 步</p>
+            <h2 data-result-title>安装结果</h2>
+            <p class="lede" data-result-summary></p>
+            <ul class="result-list" data-result-list></ul>
+            <div class="actions">
+              <button class="button secondary" type="button" data-action="retry-failed" hidden>
+                重试失败的
+              </button>
+              <button class="button secondary" type="button" data-action="back-goal">返回选择</button>
+              <button class="button primary" type="button" data-action="next-step">下一步</button>
+            </div>
+          </section>
+
+          <section class="screen" data-screen="next" hidden>
+            <p class="eyebrow">第 5 步</p>
+            <h2>接下来做什么</h2>
+            <p class="lede">
+              环境已经准备好。打开一个新的命令行窗口（黑色的输入命令的窗口），
+              试试下面的命令。
+            </p>
+            <ul class="next-list" data-next-list></ul>
+            <div class="actions">
+              <button class="button primary" type="button" data-action="finish">完成</button>
+            </div>
+          </section>
+
+          <p class="wizard-error" data-wizard-error hidden role="alert"></p>
         </section>
       </main>
 

@@ -41,6 +41,8 @@ type InstallRequest struct {
 	Progress func(Progress)
 	// Runner 可注入命令执行器（测试用）。
 	Runner install.Runner
+	// OnPhase 在安装进入下载 / 解压 / 自检 / 写环境变量时调用，可为 nil。
+	OnPhase func(Phase)
 }
 
 // InstallResult 是一次安装的结果。
@@ -121,6 +123,7 @@ func installParsed(ctx context.Context, req InstallRequest, raw []byte) (Install
 		Progress:  adaptProgress(req.Progress),
 		Force:     req.Force,
 		Runner:    req.Runner,
+		OnPhase:   req.OnPhase,
 	})
 	if err != nil {
 		return InstallResult{}, err
@@ -141,6 +144,9 @@ func installParsed(ctx context.Context, req InstallRequest, raw []byte) (Install
 		dirs = append(dirs, filepath.Join(res.Dir, d))
 	}
 	if !req.SkipEnv && (len(dirs) > 0 || strings.TrimSpace(c.Env.HomeVar) != "") {
+		if req.OnPhase != nil {
+			req.OnPhase(PhaseConfigure)
+		}
 		change, aerr := envvar.Apply(envvar.Plan{
 			Component: c.Key,
 			HomeVar:   c.Env.HomeVar,

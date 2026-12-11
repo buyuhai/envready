@@ -62,6 +62,9 @@ bin\envready.exe fetch mingw --manifest assets\manifests\mingw.example.json --ex
 
 # 完整安装：下载 → 校验 → 解压 → 自检 → 写环境变量
 bin\envready.exe install python --manifest assets\manifests\python-embed.example.json
+
+# 打开图形界面：5 步引导（选目标 → 确认 → 安装 → 结果 → 下一步）
+bin\envready-gui.exe
 ```
 
 `install` 的常用参数：
@@ -156,7 +159,7 @@ CI 已在三平台构建图形界面；Linux 会自动安装 GTK/WebKit 开发�
 | `buildinfo` ✅ | 构建期注入的版本信息 |
 | `logging` ⏳ | 操作记录与诊断日志 |
 | `detect` ✅ | 四状态检测：环境根 / 安装记录 / PATH / 外部命令；只读 |
-| `ui` ✅ | Wails 绑定层：版本、组件列表/详情与状态、安装、进度事件、取消、当前任务；不依赖 Wails 运行时 |
+| `ui` ✅ | Wails 绑定层：版本、环境位置、组件列表/详情与状态、验证命令、安装、阶段/进度事件、取消、当前任务 |
 | `i18n` ⏳ | 文案 |
 | `update` ⏳ | 自更新（S4） |
 
@@ -170,7 +173,8 @@ CI 已在三平台构建图形界面；Linux 会自动安装 GTK/WebKit 开发�
 
 - 安装方式只支持 `install_kind=archive`；`installer / portable / npm` 尚未实现
 - 还没有 `uninstall`
-- 图形界面目前能列出组件；5 步引导流程尚未实现
+- 5 步引导界面已可用；目前只使用清单推荐版本，不能选择其他版本
+- VS Code 配置生成、设置页、诊断信息尚未实现
 - 组件目录目前使用内置示例清单（云端清单与生产快照在 S5 接入）
 - 状态检测尚未覆盖常见安装路径（如 `Program Files`）；外部安装只按命令存在性判为“待验证”
 - `.active.json` 目前只读取；写入与版本切换尚未实现

@@ -91,7 +91,7 @@ func TestServiceOnlyExposesFrontendAPI(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		got = append(got, typ.Method(i).Name)
 	}
-	want := []string{"CancelInstall", "CurrentTask", "GetComponent", "ListComponents", "StartInstall", "Version"}
+	want := []string{"CancelInstall", "CurrentTask", "Environment", "GetComponent", "ListComponents", "StartInstall", "Version"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Service 导出方法 = %v，期望 %v（内部方法请放到 Controller）", got, want)
 	}
@@ -102,6 +102,14 @@ func TestVersion(t *testing.T) {
 	svc, _, _ := newTestService(t, fakeInstallOK)
 	if got := svc.Version(); got == "" {
 		t.Error("Version() 不应为空")
+	}
+}
+
+// TestEnvironment 返回桌面壳注入的环境根。
+func TestEnvironment(t *testing.T) {
+	svc, _, _ := newTestService(t, fakeInstallOK)
+	if got := svc.Environment().EnvRoot; got != svc.core.cfg.EnvRoot {
+		t.Errorf("Environment().EnvRoot = %q, 期望 %q", got, svc.core.cfg.EnvRoot)
 	}
 }
 
@@ -151,6 +159,12 @@ func TestListComponentsAndGetComponent(t *testing.T) {
 	}
 	if wantSupported && detail.Versions[0].SizeBytes <= 0 {
 		t.Errorf("支持的平台应带有体积：%+v", detail.Versions[0])
+	}
+	if detail.Versions[0].VerifyCommand != "gcc" {
+		t.Errorf("下一步命令 = %q，期望 gcc", detail.Versions[0].VerifyCommand)
+	}
+	if !reflect.DeepEqual(detail.Versions[0].VerifyArgs, []string{"--version"}) {
+		t.Errorf("下一步参数 = %v，期望 [--version]", detail.Versions[0].VerifyArgs)
 	}
 	if view.Components[0].Status != string(app.StateNotInstalled) {
 		t.Errorf("空环境根下卡片状态应为 notInstalled，得到 %q", view.Components[0].Status)
@@ -291,7 +305,7 @@ func TestStartInstallEmitsProgressAndDone(t *testing.T) {
 	if !ok {
 		t.Fatalf("完成载荷类型 = %T", last.data)
 	}
-	if done.TaskID != info.ID || done.Result.Key != "mingw" || done.Result.Version != "16.2.0" {
+	if done.TaskID != info.ID || done.Key != "mingw" || done.Result.Key != "mingw" || done.Result.Version != "16.2.0" {
 		t.Errorf("完成载荷不符：%+v", done)
 	}
 	if !done.Result.Verified || !done.Result.EnvChanged || len(done.Result.PostNotes) != 1 {
@@ -300,6 +314,39 @@ func TestStartInstallEmitsProgressAndDone(t *testing.T) {
 
 	if state := svc.CurrentTask(); state.Active {
 		t.Errorf("任务结束后 CurrentTask 仍为活跃：%+v", state)
+	}
+}
+
+// TestStartInstallEmitsPhaseEvents 下载/解压/自检阶段按顺序上报。
+func TestStartInstallEmitsPhaseEvents(t *testing.T) {
+	fake := func(_ context.Context, req app.InstallRequest, _ []byte) (app.InstallResult, error) {
+		req.OnPhase(app.PhaseDownload)
+		req.OnPhase(app.PhaseExtract)
+		req.OnPhase(app.PhaseVerify)
+		return app.InstallResult{Component: req.Key, Version: "1.0.0"}, nil
+	}
+
+	svc, _, events := newTestService(t, fake)
+	if _, err := svc.StartInstall(InstallOptions{Key: "mingw"}); err != nil {
+		t.Fatalf("StartInstall 失败：%v", err)
+	}
+
+	for _, want := range []string{
+		string(app.PhaseDownload), string(app.PhaseExtract), string(app.PhaseVerify),
+	} {
+		ev := waitEvent(t, events)
+		if ev.name != EventPhase {
+			t.Fatalf("事件 = %q，期望 %q", ev.name, EventPhase)
+		}
+		p, ok := ev.data.(PhaseEvent)
+		if !ok || p.Phase != want {
+			t.Fatalf("阶段载荷 = %+v，期望 %q", ev.data, want)
+		}
+	}
+
+	last := waitEvent(t, events)
+	if last.name != EventDone {
+		t.Fatalf("最后事件 = %q，期望 %q", last.name, EventDone)
 	}
 }
 
@@ -343,7 +390,7 @@ func TestStartInstallBusyAndCancel(t *testing.T) {
 		t.Fatalf("事件 = %q，期望 %q", ev.name, EventCancelled)
 	}
 	c, ok := ev.data.(Cancelled)
-	if !ok || c.TaskID != info.ID || c.Key != "mingw" {
+	if !ok || c.TaskID != info.ID || c.Key != "mingw" || c.Phase != string(app.PhasePrepare) {
 		t.Errorf("取消载荷不符：%+v", ev.data)
 	}
 
@@ -472,6 +519,9 @@ func TestPanicBecomesFailure(t *testing.T) {
 	}
 	if !strings.Contains(f.Message, "内部错误") || !strings.Contains(f.Message, "boom") {
 		t.Errorf("失败信息不完整：%q", f.Message)
+	}
+	if f.Phase != string(app.PhasePrepare) {
+		t.Errorf("失败阶段 = %q，期望 prepare", f.Phase)
 	}
 	if state := svc.CurrentTask(); state.Active {
 		t.Errorf("panic 后 CurrentTask 仍为活跃：%+v", state)
