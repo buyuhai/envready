@@ -52,8 +52,10 @@ type InstallResult struct {
 	Dir           string
 	Verified      bool
 	VerifyVersion string
-	EnvChanged    bool
-	BackupFile    string
+	// VerifyOutput 是自检命令的原始输出；结果页的"查看详情"会展示它。
+	VerifyOutput string
+	EnvChanged   bool
+	BackupFile   string
 	// PostNotes 是装完之后必须展示给用户的人工操作提示。
 	PostNotes []string
 }
@@ -135,6 +137,7 @@ func installParsed(ctx context.Context, req InstallRequest, raw []byte) (Install
 		Dir:           res.Dir,
 		Verified:      res.Verified,
 		VerifyVersion: res.VerifyVersion,
+		VerifyOutput:  res.VerifyOutput,
 		PostNotes:     ver.PostNotes,
 	}
 

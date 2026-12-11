@@ -51,6 +51,7 @@
     running: false,
     cancelRequested: false,
     lastProgress: null,
+    lastActivity: 0,
     busy: false,
     editor: null,
   };
@@ -75,6 +76,7 @@
     showVersion();
     subscribeEvents();
     loadCatalog();
+    setInterval(updateProgressWait, 1000);
   }
 
   // ---- 入口与目录 ----
@@ -363,6 +365,14 @@
     if (envRoot) {
       envRoot.textContent = state.envRoot || "—";
     }
+    const downloadConsent = document.querySelector("[data-consent-download]");
+    const envConsent = document.querySelector("[data-consent-env]");
+    if (downloadConsent) {
+      downloadConsent.checked = false;
+    }
+    if (envConsent) {
+      envConsent.checked = false;
+    }
     updateTotals();
   }
 
@@ -416,12 +426,48 @@
         formatBytes(total) +
         (known.length < items.length ? "（部分大小未知）" : "");
     }
+    updateConsent();
+  }
+
+  function updateConsent() {
+    const wrap = document.querySelector("[data-consent]");
+    const downloadRow = document.querySelector("[data-consent-download-row]");
+    const envRow = document.querySelector("[data-consent-env-row]");
+    const start = document.querySelector('[data-action="start-install"]');
+    if (!wrap || !downloadRow || !envRow || !start) {
+      return;
+    }
+    const willInstall = state.selected.some(
+      (item) => item.action === "install" || item.action === "reinstall"
+    );
+    wrap.hidden = !willInstall;
+    downloadRow.hidden = !willInstall;
+    envRow.hidden = !willInstall;
+    if (!willInstall) {
+      start.disabled = false;
+      return;
+    }
+    const download = document.querySelector("[data-consent-download]");
+    const env = document.querySelector("[data-consent-env]");
+    start.disabled = !(download && env && download.checked && env.checked);
   }
 
   // ---- 第 3 步：安装队列 ----
 
   function startInstall() {
     clearError();
+
+    const willInstall = state.selected.some(
+      (item) => item.action === "install" || item.action === "reinstall"
+    );
+    if (willInstall) {
+      const download = document.querySelector("[data-consent-download]");
+      const env = document.querySelector("[data-consent-env]");
+      if (!download || !env || !download.checked || !env.checked) {
+        showError("请先勾选上面的两项确认，再开始。");
+        return;
+      }
+    }
 
     const results = [];
     for (const item of state.selected) {
@@ -508,6 +554,8 @@
   }
 
   function resetProgressUI(item) {
+    state.lastActivity = Date.now();
+    updateProgressWait();
     setText("[data-install-title]", "正在准备 " + item.name + "…");
     setText("[data-install-phase]", "马上开始。");
     setText("[data-progress-text]", "—");
@@ -560,12 +608,27 @@
     state.running = false;
     state.currentKey = "";
     state.currentTaskId = "";
+    state.lastActivity = 0;
+    updateProgressWait();
     renderResult();
     setStep(4);
   }
 
   function recordFailure(item, phase, message) {
     state.results.push({ status: "failed", item, failure: { phase, message } });
+  }
+
+  function updateProgressWait() {
+    const el = document.querySelector("[data-progress-wait]");
+    if (!el) {
+      return;
+    }
+    const waiting =
+      state.step === 3 &&
+      state.running &&
+      state.lastActivity > 0 &&
+      Date.now() - state.lastActivity > 15000;
+    el.hidden = !waiting;
   }
 
   // ---- 事件 ----
@@ -606,6 +669,8 @@
       return;
     }
     state.currentPhase = ev.phase || "prepare";
+    state.lastActivity = Date.now();
+    updateProgressWait();
     const item = state.queue[state.currentIndex];
     setText("[data-install-title]", item ? "正在安装 " + item.name : "正在安装");
     setText(
@@ -628,6 +693,8 @@
     if (!acceptsEvent(ev)) {
       return;
     }
+    state.lastActivity = Date.now();
+    updateProgressWait();
     const progress = document.querySelector("[data-progress]");
     const bar = document.querySelector("[data-progress-bar]");
     const text = document.querySelector("[data-progress-text]");
@@ -823,6 +890,17 @@
         note.textContent = notes.join("；");
         li.append(note);
       }
+
+      if (value.verifyOutput) {
+        const details = document.createElement("details");
+        details.className = "verify-output";
+        const summary = document.createElement("summary");
+        summary.textContent = "查看自检输出";
+        const pre = document.createElement("pre");
+        pre.textContent = value.verifyOutput;
+        details.append(summary, pre);
+        li.append(details);
+      }
     } else if (result.status === "existing") {
       const version = item.activeVersion || "";
       if (item.statusState === "unverified") {
@@ -836,7 +914,7 @@
       li.append(meta);
     } else if (result.status === "failed") {
       const failure = result.failure || {};
-      meta.textContent = "发生了什么：" + (failure.message || "安装没有完成。");
+      meta.textContent = "发生了什么：这次安装没有完成。";
       li.append(meta);
 
       const phase = document.createElement("div");
@@ -845,11 +923,31 @@
         "卡在哪一步：" + (PHASE_LABELS[failure.phase] || "准备阶段");
       li.append(phase);
 
+      const cause = document.createElement("div");
+      cause.className = "result-note";
+      cause.textContent = "可能的原因：" + failureCause(failure.phase);
+      li.append(cause);
+
       const advice = document.createElement("div");
       advice.className = "result-note";
-      advice.textContent =
-        "你可以怎么做：检查网络后重试；如果一直失败，返回上一步换一个组件或稍后再试。";
+      advice.textContent = "你可以怎么做：" + failureAdvice(failure.phase);
       li.append(advice);
+
+      const detail = document.createElement("details");
+      detail.className = "failure-detail";
+      const summary = document.createElement("summary");
+      summary.textContent = "查看技术细节（给老师看）";
+      const pre = document.createElement("pre");
+      pre.textContent = failure.message || "（没有更多信息）";
+      detail.append(summary, pre);
+      li.append(detail);
+
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "button secondary result-copy";
+      copy.dataset.action = "copy-diagnostics";
+      copy.textContent = "复制诊断信息";
+      li.append(copy);
     } else if (result.status === "cancelled") {
       meta.textContent =
         "已取消（" + (PHASE_LABELS[result.phase] || "安装过程中") + "）。";
@@ -863,6 +961,36 @@
     }
 
     return li;
+  }
+
+  function failureCause(phase) {
+    switch (phase) {
+      case "download":
+        return "网络不通、学校网络需要代理，或官方服务器暂时不可用。";
+      case "extract":
+        return "磁盘空间不足，或安全软件拦截了安装包。";
+      case "verify":
+        return "解压不完整，或安全软件删除了编译器文件。";
+      case "configure":
+        return "修改用户环境变量时被拒绝，或系统策略不允许。";
+      default:
+        return "程序还没有准备好安装条件。";
+    }
+  }
+
+  function failureAdvice(phase) {
+    switch (phase) {
+      case "download":
+        return "检查网络后重试；如果学校网络需要代理，请先配置代理再试。";
+      case "extract":
+        return "检查磁盘剩余空间，或暂时关闭会拦截文件的软件后重试。";
+      case "verify":
+        return "重试一次；仍然失败就复制诊断信息发给老师。";
+      case "configure":
+        return "重试一次；仍然失败就复制诊断信息发给老师。";
+      default:
+        return "重新打开程序后重试；如果一直失败，复制诊断信息发给老师。";
+    }
   }
 
   function retryFailed() {
@@ -1065,7 +1193,7 @@
       });
       renderEditorResult(result, createExample);
     } catch (err) {
-      showError("生成 VS Code 配置失败：" + errorMessage(err));
+      showError("这次没能生成 VS Code 配置：" + errorMessage(err));
     } finally {
       editor.busy = false;
       setEditorBusy(false);
@@ -1133,6 +1261,339 @@
     }
   }
 
+  // ---- 我做过什么 / 诊断 ----
+
+  async function openHistory() {
+    const dialog = document.querySelector("[data-history-dialog]");
+    const list = document.querySelector("[data-history-list]");
+    const empty = document.querySelector("[data-history-empty]");
+    const feedback = document.querySelector("[data-diagnostics-feedback]");
+    if (!dialog || !list || !empty) {
+      return;
+    }
+    if (!service() || !service().History) {
+      showError("操作记录服务不可用，请重新打开程序。");
+      return;
+    }
+
+    list.replaceChildren();
+    empty.hidden = true;
+    empty.textContent = "还没有记录。";
+    if (feedback) {
+      feedback.hidden = true;
+      feedback.textContent = "已复制诊断信息。";
+    }
+    try {
+      const entries = await service().History();
+      if (!entries || !entries.length) {
+        empty.hidden = false;
+      } else {
+        for (const entry of entries) {
+          const li = document.createElement("li");
+          li.className = "history-item";
+          const at = document.createElement("span");
+          at.className = "history-at";
+          at.textContent = entry.at || "";
+          const text = document.createElement("span");
+          text.className = "history-text";
+          text.textContent = entry.text || "";
+          li.append(at, text);
+          list.append(li);
+        }
+      }
+    } catch (err) {
+      empty.hidden = false;
+      empty.textContent = "读取操作记录失败：" + errorMessage(err);
+    }
+
+    if (typeof dialog.showModal === "function") {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+    } else {
+      dialog.setAttribute("open", "");
+    }
+  }
+
+  function closeHistory() {
+    const dialog = document.querySelector("[data-history-dialog]");
+    if (!dialog) {
+      return;
+    }
+    if (typeof dialog.close === "function" && dialog.open) {
+      dialog.close();
+    } else {
+      dialog.removeAttribute("open");
+    }
+  }
+
+  async function copyDiagnostics(button) {
+    if (!service() || !service().Diagnostics) {
+      showError("诊断信息服务不可用，请重新打开程序。");
+      return;
+    }
+    const feedback = document.querySelector("[data-diagnostics-feedback]");
+    try {
+      const text = await service().Diagnostics();
+      await copyText(text, button);
+      if (feedback) {
+        feedback.textContent = "已复制诊断信息。";
+        feedback.hidden = false;
+      }
+    } catch (err) {
+      if (feedback) {
+        feedback.textContent = "生成诊断信息失败：" + errorMessage(err);
+        feedback.hidden = false;
+      }
+    }
+  }
+
+  function openHelp() {
+    const dialog = document.querySelector("[data-help-dialog]");
+    if (!dialog) {
+      return;
+    }
+    if (typeof dialog.showModal === "function") {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+    } else {
+      dialog.setAttribute("open", "");
+    }
+  }
+
+  function closeHelp() {
+    const dialog = document.querySelector("[data-help-dialog]");
+    if (!dialog) {
+      return;
+    }
+    if (typeof dialog.close === "function" && dialog.open) {
+      dialog.close();
+    } else {
+      dialog.removeAttribute("open");
+    }
+  }
+
+  // ---- 设置 ----
+
+  async function openSettings() {
+    const dialog = document.querySelector("[data-settings-dialog]");
+    if (!dialog) {
+      return;
+    }
+    if (!service() || !service().Settings) {
+      showError("设置服务不可用，请重新打开程序。");
+      return;
+    }
+    setSettingsStatus("", false);
+    if (typeof dialog.showModal === "function") {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+    } else {
+      dialog.setAttribute("open", "");
+    }
+    await refreshSettings();
+  }
+
+  function closeSettings() {
+    const dialog = document.querySelector("[data-settings-dialog]");
+    if (!dialog) {
+      return;
+    }
+    if (typeof dialog.close === "function" && dialog.open) {
+      dialog.close();
+    } else {
+      dialog.removeAttribute("open");
+    }
+  }
+
+  async function refreshSettings() {
+    try {
+      const view = await service().Settings();
+      const proxy = document.querySelector("[data-settings-proxy]");
+      const envRoot = document.querySelector("[data-settings-env-root]");
+      if (proxy) {
+        proxy.value = view.proxyUrl || "";
+      }
+      if (envRoot) {
+        envRoot.textContent = view.envRoot || "—";
+      }
+    } catch (err) {
+      setSettingsStatus("读取设置失败：" + errorMessage(err), true);
+      return;
+    }
+    await Promise.all([refreshBackups(), refreshVersions()]);
+  }
+
+  async function refreshBackups() {
+    const list = document.querySelector("[data-backups-list]");
+    const empty = document.querySelector("[data-backups-empty]");
+    if (!list || !empty) {
+      return;
+    }
+    try {
+      const items = await service().Backups();
+      list.replaceChildren();
+      empty.hidden = items.length > 0;
+      for (const item of items) {
+        const li = document.createElement("li");
+        li.className = "settings-item";
+
+        const main = document.createElement("div");
+        main.className = "settings-item-main";
+        const title = document.createElement("div");
+        title.className = "settings-item-title";
+        title.textContent = item.component + " 的备份";
+        const meta = document.createElement("div");
+        meta.className = "settings-item-meta";
+        meta.textContent = item.createdAt + " · " + item.name;
+        main.append(title, meta);
+
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button secondary settings-action";
+        button.dataset.action = "restore-backup";
+        button.dataset.backup = item.name;
+        button.textContent = "还原";
+        button.setAttribute("aria-label", "还原 " + item.component + " 的备份");
+
+        li.append(main, button);
+        list.append(li);
+      }
+    } catch (err) {
+      setSettingsStatus("读取备份失败：" + errorMessage(err), true);
+    }
+  }
+
+  async function refreshVersions() {
+    const list = document.querySelector("[data-versions-list]");
+    const empty = document.querySelector("[data-versions-empty]");
+    if (!list || !empty) {
+      return;
+    }
+    try {
+      const items = await service().Versions();
+      list.replaceChildren();
+      empty.hidden = items.length > 0;
+      for (const item of items) {
+        const li = document.createElement("li");
+        li.className = "settings-item";
+
+        const main = document.createElement("div");
+        main.className = "settings-item-main";
+        const title = document.createElement("div");
+        title.className = "settings-item-title";
+        title.textContent = item.key + " " + item.version;
+        if (item.active) {
+          const badge = document.createElement("span");
+          badge.className = "settings-badge";
+          badge.textContent = "当前使用";
+          title.append(" ", badge);
+        }
+        const meta = document.createElement("div");
+        meta.className = "settings-item-meta";
+        meta.textContent =
+          formatBytes(item.sizeBytes) +
+          (item.installedAt ? " · 安装于 " + item.installedAt : "") +
+          (item.verified ? "" : " · 未验证");
+        main.append(title, meta);
+
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button secondary settings-action settings-danger";
+        button.dataset.action = "remove-version";
+        button.dataset.key = item.key;
+        button.dataset.version = item.version;
+        button.textContent = "删除";
+        button.setAttribute(
+          "aria-label",
+          "删除 " + item.key + " " + item.version + "（不可恢复）"
+        );
+        button.disabled = Boolean(item.active);
+
+        li.append(main, button);
+        list.append(li);
+      }
+    } catch (err) {
+      setSettingsStatus("读取已安装版本失败：" + errorMessage(err), true);
+    }
+  }
+
+  async function saveSettings() {
+    const input = document.querySelector("[data-settings-proxy]");
+    if (!input) {
+      return;
+    }
+    try {
+      const view = await service().SaveSettings({ proxyUrl: input.value });
+      input.value = view.proxyUrl || "";
+      setSettingsStatus(
+        view.proxyUrl ? "代理设置已保存。" : "已改为使用系统代理设置。",
+        false
+      );
+    } catch (err) {
+      setSettingsStatus("保存代理失败：" + errorMessage(err), true);
+    }
+  }
+
+  async function restoreBackup(name) {
+    if (!name) {
+      return;
+    }
+    const ok = window.confirm(
+      "还原会把这台电脑的用户环境变量恢复到这次安装之前的快照。继续吗？"
+    );
+    if (!ok) {
+      return;
+    }
+    try {
+      await service().RestoreBackup(name);
+      setSettingsStatus(
+        "已还原环境变量。请重新打开命令行窗口；EnvReady 重启后完全生效。",
+        false
+      );
+      await refreshBackups();
+    } catch (err) {
+      setSettingsStatus("还原备份失败：" + errorMessage(err), true);
+    }
+  }
+
+  async function removeVersion(key, version) {
+    if (!key || !version) {
+      return;
+    }
+    const ok = window.confirm(
+      "删除 " + key + " " + version + "？删除后不可恢复。"
+    );
+    if (!ok) {
+      return;
+    }
+    try {
+      await service().RemoveVersion(key, version);
+      setSettingsStatus("已删除 " + key + " " + version + "。", false);
+      await refreshVersions();
+    } catch (err) {
+      setSettingsStatus("删除版本失败：" + errorMessage(err), true);
+    }
+  }
+
+  function setSettingsStatus(text, isError) {
+    const el = document.querySelector("[data-settings-status]");
+    if (!el) {
+      return;
+    }
+    if (!text) {
+      el.hidden = true;
+      el.textContent = "";
+      el.classList.remove("is-error");
+      return;
+    }
+    el.textContent = text;
+    el.hidden = false;
+    el.classList.toggle("is-error", Boolean(isError));
+  }
+
   // ---- 操作与工具 ----
 
   function wireClicks() {
@@ -1191,6 +1652,40 @@
         case "editor-existing":
           await prepareEditor(false);
           break;
+        case "open-history":
+          await openHistory();
+          break;
+        case "close-history":
+          closeHistory();
+          break;
+        case "copy-diagnostics":
+          await copyDiagnostics(action);
+          break;
+        case "open-help":
+          openHelp();
+          break;
+        case "close-help":
+          closeHelp();
+          break;
+        case "help-history":
+          closeHelp();
+          await openHistory();
+          break;
+        case "open-settings":
+          await openSettings();
+          break;
+        case "close-settings":
+          closeSettings();
+          break;
+        case "save-settings":
+          await saveSettings();
+          break;
+        case "restore-backup":
+          await restoreBackup(action.dataset.backup);
+          break;
+        case "remove-version":
+          await removeVersion(action.dataset.key, action.dataset.version);
+          break;
         case "finish":
           state.selected = [];
           state.queue = [];
@@ -1205,6 +1700,12 @@
     });
 
     document.addEventListener("change", (event) => {
+      if (
+        event.target.matches("[data-consent-download], [data-consent-env]")
+      ) {
+        updateConsent();
+        return;
+      }
       const select = event.target.closest("[data-confirm-action]");
       if (!select) {
         return;
@@ -1217,6 +1718,30 @@
     state.step = step;
     for (const screen of document.querySelectorAll("[data-screen]")) {
       screen.hidden = screen.dataset.screen !== SCREEN_BY_STEP[step];
+    }
+    const wizard = document.querySelector(".wizard");
+    if (wizard) {
+      if (step === 3) {
+        wizard.setAttribute("aria-busy", "true");
+      } else {
+        wizard.removeAttribute("aria-busy");
+      }
+    }
+    if (step !== 3) {
+      const wait = document.querySelector("[data-progress-wait]");
+      if (wait) {
+        wait.hidden = true;
+      }
+    }
+    const current = document.querySelector(
+      '[data-screen="' + SCREEN_BY_STEP[step] + '"]'
+    );
+    const heading = current ? current.querySelector("h2") : null;
+    if (heading) {
+      if (!heading.hasAttribute("tabindex")) {
+        heading.setAttribute("tabindex", "-1");
+      }
+      heading.focus({ preventScroll: true });
     }
     for (const dot of document.querySelectorAll("[data-step-dot]")) {
       const n = Number(dot.dataset.stepDot);

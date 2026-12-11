@@ -13,13 +13,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/buyuhai/envready/internal/app"
 	"github.com/buyuhai/envready/internal/buildinfo"
 	"github.com/buyuhai/envready/internal/component"
+	"github.com/buyuhai/envready/internal/logging"
 )
 
 // 事件名。前端通过 window.runtime.EventsOn 订阅；改动等于改协议，必须同步前端。
@@ -55,6 +58,10 @@ type Config struct {
 	Downloads string
 	// BackupDir 是环境变量备份目录。
 	BackupDir string
+	// LogsDir 是操作记录与诊断日志目录。
+	LogsDir string
+	// SettingsPath 是设置文件路径（通常为 <APP_ROOT>/settings.json）。
+	SettingsPath string
 	// PathValue 通常留空（读取用户 PATH）；测试或诊断可注入。
 	PathValue string
 }
@@ -208,6 +215,7 @@ type InstallResult struct {
 	Dir           string   `json:"dir"`
 	Verified      bool     `json:"verified"`
 	VerifyVersion string   `json:"verifyVersion"`
+	VerifyOutput  string   `json:"verifyOutput"`
 	EnvChanged    bool     `json:"envChanged"`
 	BackupFile    string   `json:"backupFile"`
 	PostNotes     []string `json:"postNotes"`
@@ -249,6 +257,12 @@ type Environment struct {
 	EnvRoot string `json:"envRoot"`
 }
 
+// HistoryEntry 是「我做过什么」里的一条记录。
+type HistoryEntry struct {
+	At   string `json:"at"`
+	Text string `json:"text"`
+}
+
 // installFunc 是安装操作的抽象，测试可注入假实现。
 type installFunc func(context.Context, app.InstallRequest, []byte) (app.InstallResult, error)
 
@@ -267,6 +281,11 @@ type Controller struct {
 type core struct {
 	cfg     Config
 	install installFunc
+	log     *logging.Logger
+
+	settingsMu sync.RWMutex
+	settings   settingsFile
+	httpc      *http.Client
 
 	mu     sync.Mutex
 	emit   func(name string, data ...interface{})
@@ -300,6 +319,8 @@ func NewService(cfg Config) (*Service, *Controller, error) {
 	cfg.EnvRoot = strings.TrimSpace(cfg.EnvRoot)
 	cfg.Downloads = strings.TrimSpace(cfg.Downloads)
 	cfg.BackupDir = strings.TrimSpace(cfg.BackupDir)
+	cfg.LogsDir = strings.TrimSpace(cfg.LogsDir)
+	cfg.SettingsPath = strings.TrimSpace(cfg.SettingsPath)
 	cfg.PathValue = strings.TrimSpace(cfg.PathValue)
 
 	switch {
@@ -309,11 +330,35 @@ func NewService(cfg Config) (*Service, *Controller, error) {
 		return nil, nil, fmt.Errorf("%w: 缺少下载目录", ErrInvalidOptions)
 	case cfg.BackupDir == "":
 		return nil, nil, fmt.Errorf("%w: 缺少备份目录", ErrInvalidOptions)
+	case cfg.LogsDir == "":
+		return nil, nil, fmt.Errorf("%w: 缺少日志目录", ErrInvalidOptions)
+	case cfg.SettingsPath == "":
+		return nil, nil, fmt.Errorf("%w: 缺少设置文件路径", ErrInvalidOptions)
+	}
+
+	logger, err := logging.New(logging.Options{Dir: cfg.LogsDir})
+	if err != nil {
+		return nil, nil, fmt.Errorf("初始化日志失败：%w", err)
+	}
+
+	settings, settingsErr := loadSettings(cfg.SettingsPath)
+	if settingsErr != nil {
+		_ = logger.History("读取设置失败，已使用默认设置：" + settingsErr.Error())
+		settings = settingsFile{}
+	}
+	client, clientErr := newHTTPClient(settings.ProxyURL)
+	if clientErr != nil {
+		_ = logger.History("代理设置不可用，已忽略：" + clientErr.Error())
+		settings.ProxyURL = ""
+		client, _ = newHTTPClient("")
 	}
 
 	c := &core{
 		cfg:        cfg,
 		install:    app.InstallFromManifest,
+		log:        logger,
+		settings:   settings,
+		httpc:      client,
 		components: make(map[string]cachedComponent),
 	}
 	return &Service{core: c}, &Controller{core: c}, nil
@@ -327,6 +372,49 @@ func (s *Service) Version() string {
 // Environment 返回环境根目录，供确认页展示"装在哪"。
 func (s *Service) Environment() Environment {
 	return Environment{EnvRoot: s.core.cfg.EnvRoot}
+}
+
+// History 返回最近的操作记录（人话版），供「我做过什么」页面展示。
+//
+// 失败：日志读取失败。没有记录时返回空列表。
+func (s *Service) History() ([]HistoryEntry, error) {
+	entries, err := s.core.log.HistoryEntries(200)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]HistoryEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, HistoryEntry{At: e.At, Text: e.Text})
+	}
+	return out, nil
+}
+
+// Diagnostics 返回可复制的诊断信息（环境概要 + 最近诊断日志）。
+//
+// 失败：日志读取失败。返回值已经在写入时脱敏。
+func (s *Service) Diagnostics() (string, error) {
+	c := s.core
+	lines, err := c.log.Tail(200)
+	if err != nil {
+		return "", err
+	}
+
+	var b strings.Builder
+	b.WriteString("EnvReady 诊断信息\n")
+	fmt.Fprintf(&b, "版本：%s\n", buildinfo.Version)
+	fmt.Fprintf(&b, "系统：%s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&b, "环境根：%s\n", c.log.Redact(c.cfg.EnvRoot))
+	fmt.Fprintf(&b, "日志目录：%s\n", c.log.Redact(c.cfg.LogsDir))
+	fmt.Fprintf(&b, "生成时间：%s\n", time.Now().Format(time.RFC3339))
+	b.WriteString("\n最近诊断日志：\n")
+	if len(lines) == 0 {
+		b.WriteString("（暂无）\n")
+	}
+	for _, line := range lines {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
 }
 
 // ListComponents 返回组件目录（索引里的分类、卡片与当前状态）。
@@ -562,6 +650,16 @@ func (s *Service) PrepareEditorProject(opts EditorProjectOptions) (EditorProject
 	if err != nil {
 		return EditorProject{}, err
 	}
+	c.history(fmt.Sprintf("生成 VS Code 配置：%s（%d 个文件）", res.Folder, len(res.Files)))
+	c.logEvent(logging.Entry{
+		Level:     logging.LevelInfo,
+		Module:    "ui",
+		Action:    "editor.generate",
+		Component: key,
+		Version:   res.Version,
+		Result:    "ok",
+		Detail:    fmt.Sprintf("文件夹=%s 备份=%d 示例=%v", res.Folder, len(res.Backups), res.Example),
+	})
 	return EditorProject{
 		Folder:   res.Folder,
 		Version:  res.Version,
@@ -617,6 +715,15 @@ func (s *Service) StartInstall(opts InstallOptions) (TaskInfo, error) {
 		return TaskInfo{}, ctx.Err()
 	}
 
+	c.history(fmt.Sprintf("开始安装 %s（%s）", key, versionLabel(info.Version)))
+	c.logEvent(logging.Entry{
+		Level:     logging.LevelInfo,
+		Module:    "ui",
+		Action:    "install.start",
+		Component: key,
+		Version:   info.Version,
+		Result:    "started",
+	})
 	go c.runInstall(ctx, cancel, info, opts, raw)
 	return info, nil
 }
@@ -698,7 +805,7 @@ func (c *core) catalogLocked(ctx context.Context) (*app.Catalog, error) {
 	if c.catalog != nil {
 		return c.catalog, nil
 	}
-	cat, err := app.LoadCatalog(ctx, c.cfg.IndexSource, nil)
+	cat, err := app.LoadCatalog(ctx, c.cfg.IndexSource, c.httpClient())
 	if err != nil {
 		return nil, err
 	}
@@ -737,10 +844,21 @@ func (c *core) componentLocked(ctx context.Context, cat *app.Catalog, key string
 // 副作用：调用 app.InstallFromManifest（下载、解压、写环境变量）。
 func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info TaskInfo, opts InstallOptions, raw []byte) {
 	currentPhase := string(app.PhasePrepare)
+	started := time.Now()
 	defer cancel()
 	defer func() {
 		if r := recover(); r != nil {
 			c.finish(info.ID)
+			c.history(fmt.Sprintf("安装 %s 时发生内部错误：%v", info.Key, r))
+			c.logEvent(logging.Entry{
+				Level:     logging.LevelError,
+				Module:    "ui",
+				Action:    "install.panic",
+				Component: info.Key,
+				Version:   info.Version,
+				Result:    "failed",
+				Message:   fmt.Sprint(r),
+			})
 			c.emitEvent(EventFailed, Failure{
 				TaskID:  info.ID,
 				Key:     info.Key,
@@ -756,9 +874,19 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 		EnvRoot:   c.cfg.EnvRoot,
 		Downloads: c.cfg.Downloads,
 		BackupDir: c.cfg.BackupDir,
+		Client:    c.httpClient(),
 		Force:     opts.Force,
 		OnPhase: func(p app.Phase) {
 			currentPhase = string(p)
+			c.history(fmt.Sprintf("%s %s", phaseLabel(p), info.Key))
+			c.logEvent(logging.Entry{
+				Level:     logging.LevelInfo,
+				Module:    "ui",
+				Action:    "install.phase",
+				Component: info.Key,
+				Version:   info.Version,
+				Result:    currentPhase,
+			})
 			c.emitEvent(EventPhase, PhaseEvent{
 				TaskID: info.ID,
 				Key:    info.Key,
@@ -783,6 +911,17 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 	if err != nil {
 		c.finish(info.ID)
 		if errors.Is(err, context.Canceled) {
+			c.history(fmt.Sprintf("已取消安装 %s", info.Key))
+			c.logEvent(logging.Entry{
+				Level:      logging.LevelInfo,
+				Module:     "ui",
+				Action:     "install.cancel",
+				Component:  info.Key,
+				Version:    info.Version,
+				DurationMS: time.Since(started).Milliseconds(),
+				Result:     "cancelled",
+				ErrorClass: "用户取消",
+			})
 			c.emitEvent(EventCancelled, Cancelled{
 				TaskID: info.ID,
 				Key:    info.Key,
@@ -790,6 +929,17 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 			})
 			return
 		}
+		c.history(fmt.Sprintf("安装 %s 失败：%s", info.Key, err.Error()))
+		c.logEvent(logging.Entry{
+			Level:      logging.LevelError,
+			Module:     "ui",
+			Action:     "install.failed",
+			Component:  info.Key,
+			Version:    info.Version,
+			DurationMS: time.Since(started).Milliseconds(),
+			Result:     "failed",
+			Message:    err.Error(),
+		})
 		c.emitEvent(EventFailed, Failure{
 			TaskID:  info.ID,
 			Key:     info.Key,
@@ -800,6 +950,21 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 	}
 
 	c.finish(info.ID)
+	envNote := "未修改环境变量"
+	if res.EnvChanged {
+		envNote = "已更新环境变量（已备份）"
+	}
+	c.history(fmt.Sprintf("已安装 %s %s，自检版本 %s，%s", res.Component, res.Version, res.VerifyVersion, envNote))
+	c.logEvent(logging.Entry{
+		Level:      logging.LevelInfo,
+		Module:     "ui",
+		Action:     "install.done",
+		Component:  res.Component,
+		Version:    res.Version,
+		DurationMS: time.Since(started).Milliseconds(),
+		Result:     "ok",
+		Detail:     fmt.Sprintf("自检版本=%s 备份=%s 目录=%s", res.VerifyVersion, res.BackupFile, res.Dir),
+	})
 	c.emitEvent(EventDone, Done{
 		TaskID: info.ID,
 		Key:    info.Key,
@@ -809,6 +974,7 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 			Dir:           res.Dir,
 			Verified:      res.Verified,
 			VerifyVersion: res.VerifyVersion,
+			VerifyOutput:  res.VerifyOutput,
 			EnvChanged:    res.EnvChanged,
 			BackupFile:    res.BackupFile,
 			PostNotes:     res.PostNotes,
@@ -832,6 +998,44 @@ func (c *core) emitEvent(name string, data interface{}) {
 	c.mu.Unlock()
 	if emit != nil {
 		emit(name, data)
+	}
+}
+
+// history 写一条人话操作记录；日志失败不影响主流程。
+func (c *core) history(text string) {
+	if c.log != nil {
+		_ = c.log.History(text)
+	}
+}
+
+// logEvent 写一条诊断日志；日志失败不影响主流程。
+func (c *core) logEvent(e logging.Entry) {
+	if c.log != nil {
+		_ = c.log.Log(e)
+	}
+}
+
+// versionLabel 把请求里的空版本解释为推荐版本。
+func versionLabel(version string) string {
+	if strings.TrimSpace(version) == "" {
+		return "推荐版本"
+	}
+	return "版本 " + strings.TrimSpace(version)
+}
+
+// phaseLabel 返回安装阶段的中文说明。
+func phaseLabel(p app.Phase) string {
+	switch p {
+	case app.PhaseDownload:
+		return "正在下载"
+	case app.PhaseExtract:
+		return "正在解压"
+	case app.PhaseVerify:
+		return "正在检查"
+	case app.PhaseConfigure:
+		return "正在设置环境变量"
+	default:
+		return "正在准备"
 	}
 }
 

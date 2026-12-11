@@ -40,11 +40,13 @@ func newTestService(t *testing.T, installFn installFunc) (*Service, *Controller,
 func newTestServiceWithRoot(t *testing.T, envRoot string, installFn installFunc) (*Service, *Controller, chan capturedEvent) {
 	t.Helper()
 	svc, ctrl, err := NewService(Config{
-		IndexSource: "", // 空 = 内置示例清单
-		EnvRoot:     envRoot,
-		Downloads:   t.TempDir(),
-		BackupDir:   t.TempDir(),
-		PathValue:   t.TempDir(),
+		IndexSource:  "", // 空 = 内置示例清单
+		EnvRoot:      envRoot,
+		Downloads:    t.TempDir(),
+		BackupDir:    t.TempDir(),
+		LogsDir:      t.TempDir(),
+		SettingsPath: filepath.Join(t.TempDir(), "settings.json"),
+		PathValue:    t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("NewService 失败：%v", err)
@@ -91,7 +93,7 @@ func TestServiceOnlyExposesFrontendAPI(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		got = append(got, typ.Method(i).Name)
 	}
-	want := []string{"CancelInstall", "CurrentTask", "Environment", "GetComponent", "ListComponents", "PrepareEditorProject", "StartInstall", "Version"}
+	want := []string{"Backups", "CancelInstall", "CurrentTask", "Diagnostics", "Environment", "GetComponent", "History", "ListComponents", "PrepareEditorProject", "RemoveVersion", "RestoreBackup", "SaveSettings", "Settings", "StartInstall", "Version", "Versions"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Service 导出方法 = %v，期望 %v（内部方法请放到 Controller）", got, want)
 	}
@@ -432,7 +434,23 @@ func TestShutdownCancelsActive(t *testing.T) {
 // TestStartInstallValidation 覆盖参数、目录与装配校验。
 func TestStartInstallValidation(t *testing.T) {
 	t.Run("缺少 EnvRoot", func(t *testing.T) {
-		if _, _, err := NewService(Config{Downloads: t.TempDir(), BackupDir: t.TempDir()}); !errors.Is(err, ErrInvalidOptions) {
+		if _, _, err := NewService(Config{
+			Downloads:    t.TempDir(),
+			BackupDir:    t.TempDir(),
+			LogsDir:      t.TempDir(),
+			SettingsPath: filepath.Join(t.TempDir(), "settings.json"),
+		}); !errors.Is(err, ErrInvalidOptions) {
+			t.Errorf("期望 ErrInvalidOptions，得到 %v", err)
+		}
+	})
+
+	t.Run("缺少 LogsDir", func(t *testing.T) {
+		if _, _, err := NewService(Config{
+			EnvRoot:      t.TempDir(),
+			Downloads:    t.TempDir(),
+			BackupDir:    t.TempDir(),
+			SettingsPath: filepath.Join(t.TempDir(), "settings.json"),
+		}); !errors.Is(err, ErrInvalidOptions) {
 			t.Errorf("期望 ErrInvalidOptions，得到 %v", err)
 		}
 	})
@@ -446,9 +464,11 @@ func TestStartInstallValidation(t *testing.T) {
 
 	t.Run("事件通道未就绪", func(t *testing.T) {
 		svc, _, err := NewService(Config{
-			EnvRoot:   t.TempDir(),
-			Downloads: t.TempDir(),
-			BackupDir: t.TempDir(),
+			EnvRoot:      t.TempDir(),
+			Downloads:    t.TempDir(),
+			BackupDir:    t.TempDir(),
+			LogsDir:      t.TempDir(),
+			SettingsPath: filepath.Join(t.TempDir(), "settings.json"),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -470,10 +490,12 @@ func TestStartInstallValidation(t *testing.T) {
 
 	t.Run("索引加载失败", func(t *testing.T) {
 		svc, ctrl, err := NewService(Config{
-			IndexSource: filepath.Join(t.TempDir(), "missing.json"),
-			EnvRoot:     t.TempDir(),
-			Downloads:   t.TempDir(),
-			BackupDir:   t.TempDir(),
+			IndexSource:  filepath.Join(t.TempDir(), "missing.json"),
+			EnvRoot:      t.TempDir(),
+			Downloads:    t.TempDir(),
+			BackupDir:    t.TempDir(),
+			LogsDir:      t.TempDir(),
+			SettingsPath: filepath.Join(t.TempDir(), "settings.json"),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -654,5 +676,182 @@ func TestPrepareEditorProjectValidation(t *testing.T) {
 	}
 	if _, err := svc.PrepareEditorProject(EditorProjectOptions{Key: "mingw"}); !errors.Is(err, ErrInvalidOptions) {
 		t.Errorf("缺少文件夹：%v", err)
+	}
+}
+
+// TestHistoryAndDiagnostics 安装会写入人话记录与结构化诊断日志。
+func TestHistoryAndDiagnostics(t *testing.T) {
+	svc, _, events := newTestService(t, fakeInstallOK)
+	if _, err := svc.StartInstall(InstallOptions{Key: "mingw"}); err != nil {
+		t.Fatalf("StartInstall 失败：%v", err)
+	}
+	if ev := waitEvent(t, events); ev.name != EventDone {
+		t.Fatalf("事件 = %q，期望 %q", ev.name, EventDone)
+	}
+
+	entries, err := svc.History()
+	if err != nil {
+		t.Fatalf("History 失败：%v", err)
+	}
+	if len(entries) < 2 {
+		t.Fatalf("操作记录不足：%+v", entries)
+	}
+	joined := entries[0].Text + entries[1].Text
+	if !strings.Contains(joined, "开始安装") || !strings.Contains(joined, "已安装") {
+		t.Fatalf("操作记录不完整：%+v", entries)
+	}
+
+	diag, err := svc.Diagnostics()
+	if err != nil {
+		t.Fatalf("Diagnostics 失败：%v", err)
+	}
+	for _, want := range []string{"EnvReady 诊断信息", "install.start", "install.done"} {
+		if !strings.Contains(diag, want) {
+			t.Errorf("诊断信息缺少 %q：\n%s", want, diag)
+		}
+	}
+}
+
+// TestSettingsSaveAndReload 设置持久化、校验与新服务加载。
+func TestSettingsSaveAndReload(t *testing.T) {
+	svc, _, _ := newTestService(t, fakeInstallOK)
+	view := svc.Settings()
+	if view.ProxyURL != "" || view.EnvRoot != svc.core.cfg.EnvRoot {
+		t.Fatalf("初始设置不符：%+v", view)
+	}
+
+	for _, bad := range []string{"ftp://127.0.0.1:8080", "http://", "http:///path"} {
+		if _, err := svc.SaveSettings(SettingsOptions{ProxyURL: bad}); !errors.Is(err, ErrInvalidOptions) {
+			t.Errorf("代理 %q 应被拒绝，得到 %v", bad, err)
+		}
+	}
+
+	saved, err := svc.SaveSettings(SettingsOptions{ProxyURL: " http://127.0.0.1:8080 "})
+	if err != nil {
+		t.Fatalf("SaveSettings 失败：%v", err)
+	}
+	if saved.ProxyURL != "http://127.0.0.1:8080" {
+		t.Fatalf("保存后的代理 = %q", saved.ProxyURL)
+	}
+	raw, err := os.ReadFile(svc.core.cfg.SettingsPath)
+	if err != nil {
+		t.Fatalf("读取设置文件失败：%v", err)
+	}
+	if !strings.Contains(string(raw), "127.0.0.1:8080") {
+		t.Fatalf("设置文件内容不符：%s", raw)
+	}
+
+	svc2, _, err := NewService(Config{
+		EnvRoot:      t.TempDir(),
+		Downloads:    t.TempDir(),
+		BackupDir:    t.TempDir(),
+		LogsDir:      t.TempDir(),
+		SettingsPath: svc.core.cfg.SettingsPath,
+		PathValue:    t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("重新加载服务失败：%v", err)
+	}
+	if got := svc2.Settings().ProxyURL; got != "http://127.0.0.1:8080" {
+		t.Fatalf("重新加载的代理 = %q", got)
+	}
+
+	cleared, err := svc2.SaveSettings(SettingsOptions{})
+	if err != nil || cleared.ProxyURL != "" {
+		t.Fatalf("清除代理失败：%+v, %v", cleared, err)
+	}
+}
+
+// TestBackupsListAndValidation 备份列表只读，拒绝路径穿越。
+func TestBackupsListAndValidation(t *testing.T) {
+	svc, _, _ := newTestService(t, fakeInstallOK)
+	backupDir := svc.core.cfg.BackupDir
+	payload := `{"component":"mingw","created_at":"2026-12-11T10:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(backupDir, "env-mingw-20261211-100000.json"), []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, "notes.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := svc.Backups()
+	if err != nil {
+		t.Fatalf("Backups 失败：%v", err)
+	}
+	if len(items) != 1 || items[0].Component != "mingw" || items[0].CreatedAt == "" {
+		t.Fatalf("备份列表不符：%+v", items)
+	}
+
+	for _, name := range []string{"../secret.json", "sub/file.json", "missing.json", "notes.txt"} {
+		if err := svc.RestoreBackup(name); err == nil {
+			t.Errorf("RestoreBackup(%q) 应失败", name)
+		}
+	}
+}
+
+// TestVersionsAndRemove 只允许删除非当前、带安装记录的版本。
+func TestVersionsAndRemove(t *testing.T) {
+	envRoot := t.TempDir()
+	makeVersion := func(version string, record bool) string {
+		dir := filepath.Join(envRoot, "mingw", version)
+		if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "bin", "gcc.exe"), []byte("gcc"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if record {
+			if err := install.WriteRecord(dir, install.Record{
+				Key:         "mingw",
+				Version:     version,
+				Verified:    true,
+				InstalledAt: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	activeDir := makeVersion("1.0.0", true)
+	oldDir := makeVersion("0.9.0", true)
+	noRecord := makeVersion("0.8.0", false)
+	if err := os.WriteFile(filepath.Join(envRoot, ".active.json"), []byte(`{"mingw":"1.0.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc, _, _ := newTestServiceWithRoot(t, envRoot, fakeInstallOK)
+	items, err := svc.Versions()
+	if err != nil {
+		t.Fatalf("Versions 失败：%v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("版本数 = %d，期望 3：%+v", len(items), items)
+	}
+	for _, item := range items {
+		if item.Version == "1.0.0" && (!item.Active || !item.Verified || item.SizeBytes <= 0) {
+			t.Errorf("激活版本字段不符：%+v", item)
+		}
+	}
+
+	if err := svc.RemoveVersion("mingw", "1.0.0"); err == nil {
+		t.Error("删除当前版本应失败")
+	}
+	if err := svc.RemoveVersion("mingw", "0.8.0"); !errors.Is(err, ErrInvalidOptions) {
+		t.Errorf("无安装记录的版本应拒绝，得到 %v", err)
+	}
+	if err := svc.RemoveVersion("mingw", "../1.0.0"); !errors.Is(err, ErrInvalidOptions) {
+		t.Errorf("路径穿越应拒绝，得到 %v", err)
+	}
+	if err := svc.RemoveVersion("mingw", "0.9.0"); err != nil {
+		t.Fatalf("删除旧版本失败：%v", err)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Errorf("旧版本目录未被删除：%v", err)
+	}
+	if _, err := os.Stat(activeDir); err != nil {
+		t.Errorf("当前版本目录不应被删除：%v", err)
+	}
+	if _, err := os.Stat(noRecord); err != nil {
+		t.Errorf("无记录目录不应被删除：%v", err)
 	}
 }

@@ -151,3 +151,22 @@ func Remove(component string, _ []string) error {
 func ReadPath() (string, error) {
 	return os.Getenv("PATH"), nil
 }
+
+// RevertFile 读取备份文件，并移除其中组件写入的配置块。
+//
+// 失败：读取/解析失败、备份缺少组件标识、写回失败。
+// 副作用：修改备份记录的 rc 文件。
+func RevertFile(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读取环境变量备份失败: %w", err)
+	}
+	var rec unixBackup
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return fmt.Errorf("解析环境变量备份失败: %w", err)
+	}
+	if strings.TrimSpace(rec.Component) == "" {
+		return fmt.Errorf("环境变量备份缺少组件标识")
+	}
+	return Revert(Change{Component: rec.Component, RcFile: rec.RcFile})
+}
