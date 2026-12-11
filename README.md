@@ -47,7 +47,8 @@
 
 ## 快速开始
 
-构建只需要 Go 1.27+；**用户的机器上不需要 Go**（产物是单文件原生可执行程序）。
+构建需要 Go 1.27+ 与 Wails CLI v2（图形界面）；**用户的机器上不需要 Go 或 Wails**
+（产物是单文件原生可执行程序）。
 
 ```powershell
 # 可选：打开已配置好的开发窗口（仓库同级有 _tools\go 时最省事）
@@ -91,9 +92,15 @@ bin\envready.exe install python --manifest assets\manifests\python-embed.example
 
 ## 怎么构建
 
-```bash
-# 手动构建（等价于 scripts\build.cmd，但不会注入版本信息）
-go build -trimpath -o bin/ ./cmd/...
+```text
+# 推荐：构建启动器 + 图形界面（注入版本信息）
+scripts\build.cmd v0.3.0
+
+# 只构建命令行内核（不需要 Wails 或 GUI 系统库）
+go build -trimpath -o bin/envready.exe ./cmd/envready
+
+# 只构建图形界面（需要 Wails CLI）
+wails build -tags gui
 
 # 质量门禁（与 CI 完全一致，提交前本地跑一遍）
 gofmt -l .                    # 应无输出
@@ -101,6 +108,10 @@ go vet ./...
 golangci-lint run --timeout=5m
 go test ./...
 ```
+
+图形界面代码用 `gui` 构建标签隔离；本地可额外跑
+`go vet -tags gui ./...` 与 `golangci-lint run --build-tags gui`。
+CI 的三平台 GUI 构建在 S3 后续任务补上。
 
 国内网络拉不到模块时可先设置：`$env:GOPROXY = 'https://goproxy.cn,direct'`。
 
@@ -113,11 +124,13 @@ go test ./...
 | 路径 | 作用 |
 | --- | --- |
 | `cmd/envready` | **启动器**入口：读指针、拉起对应版本主程序、必要时回退（S4 实现） |
-| `cmd/envready-gui` | **主程序**入口：真正的应用（S3 接入界面） |
+| `cmd/envready-gui` | **主程序**入口：图形界面（Wails 装配在 `internal/gui`） |
+| `main.go` / `wails.json` | Wails CLI 的构建入口与配置（CLI 只认项目根目录的 main 包） |
 | `internal/` | 按职责分包，见下表 |
-| `frontend/` | 界面资源（S3） |
+| `frontend/` | 界面资源，编译时 embed 进主程序 |
 | `assets/manifests/` | 示例清单——可直接跑通的真实示例 |
-| `assets/icons/` | 程序图标（S3） |
+| `assets/icons/` | 程序图标源文件（PNG / ICO，与 `build/` 下的打包副本一致） |
+| `build/` | Wails 打包资源：图标、Windows 清单；`build/bin/` 为产物 |
 | `tools/` | 清单抓取 / 巡检 / 生成脚本（S5） |
 | `设计文档/` | 15 份设计文档，是实现的依据 |
 | `思路收集.txt` | 决策与踩坑记录，含每次实测的结论 |
@@ -137,6 +150,7 @@ go test ./...
 | `install` ✅ | 安装引擎：布局、原子落盘、安装记录、自检与冒烟、空格策略 |
 | `envvar` ✅ | 环境变量写入与回滚（Windows 注册表 / Unix rc 幂等块） |
 | `app` ✅ | 编排层：`fetch` / `install` 的单一入口 |
+| `gui` ✅ | Wails 窗口装配与启动参数；GUI 代码用 `gui` 构建标签隔离 |
 | `buildinfo` ✅ | 构建期注入的版本信息 |
 | `logging` ⏳ | 操作记录与诊断日志 |
 | `detect` ⏳ | 检测本机已有环境 |
@@ -145,7 +159,7 @@ go test ./...
 | `update` ⏳ | 自更新（S4） |
 
 依赖方向是单向的：
-`ui → app → {update, install, detect, manifest} → {download, archive, envvar, paths, component, logging}`。
+`gui → ui → app → {update, install, detect, manifest} → {download, archive, envvar, paths, component, logging}`。
 反向依赖视为设计事故（见 [设计文档/01-工程结构与代码规范.md](设计文档/01-工程结构与代码规范.md)）。
 
 ---
@@ -154,7 +168,7 @@ go test ./...
 
 - 安装方式只支持 `install_kind=archive`；`installer / portable / npm` 尚未实现
 - 还没有 `uninstall`
-- 界面尚未接入（S3）
+- 图形界面处于 S3 接入阶段：目前只有窗口骨架，5 步引导流程尚未实现
 - Windows 已完整验证；macOS / Linux 只实现了环境变量写入，安装流程未在真机跑通
 - **MinGW 不能装在含空格的路径下**（`ld.exe` 不给内部路径加引号）
 - 解压暂不支持符号链接与硬链接（安全考虑一律拒绝）；macOS 的 `.app` 依赖链接，属 macOS 支持的前置任务

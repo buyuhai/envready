@@ -16,7 +16,7 @@
   `feat` 新能力 / `fix` 修复 / `docs` 文档 / `chore` 杂务 / `ci` 流水线 /
   `refactor` 重构 / `test` 测试 / `perf` 性能 / `build` 构建
 - **scope**（建议填）：包名或区域，如 `paths`、`download`、`archive`、`install`、`envvar`、
-  `app`、`cmd`、`manifest`、`repo`、`ci`、`notes`
+  `app`、`gui`、`cmd`、`manifest`、`repo`、`ci`、`notes`
 - **说明**：用中文，写"做了什么"；正文写**为什么**，不要复述 diff。
 
 正确示例：
