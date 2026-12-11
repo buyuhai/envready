@@ -80,7 +80,7 @@
 
 | 项 | 规格 |
 |---|---|
-| 安装位置 | `<ENV_ROOT>/mingw/mingw-<版本>/` |
+| 安装位置 | `<ENV_ROOT>/mingw/<版本>/`（如 `envs/mingw/16.2.0/`） |
 | 解压后目录结构 | 根下直接是 `bin/`、`include/`、`lib/`、`x86_64-w64-mingw32/` 等（`strip_root` 视包而定，由清单指定） |
 | 需要的子目录 | `bin` |
 | 环境变量 | **只加 PATH，不设自造的 `XXX_HOME`** |

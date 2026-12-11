@@ -8,7 +8,7 @@
 // 而 S1/S2 要验证的内核（下载、解压、环境变量）根本用不到界面。
 // 界面在 S3 接入，届时内核已经可以用命令行独立验证。
 //
-// 当前阶段：S0 工程骨架，只实现 --version。
+// 当前阶段：S3 之前只实现 --version；界面在 S3 接入。
 package main
 
 import (
@@ -38,7 +38,7 @@ func main() {
 	}
 
 	// S3 之前还没有界面。
-	fmt.Fprintln(os.Stderr, "EnvReady 主程序尚未实现（当前阶段：S0 工程骨架）。")
+	fmt.Fprintln(os.Stderr, "EnvReady 主程序尚未实现（图形界面在 S3 接入）。")
 	os.Exit(1)
 }
 
