@@ -193,9 +193,51 @@ h1 {
   background: #f8fafc;
 }
 
+.component-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .component-name {
+  flex: 1;
+  min-width: 0;
   font-size: 14px;
   font-weight: 600;
+}
+
+.status-badge {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.status-notInstalled {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.status-ready {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.status-unverified {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.status-broken {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.status-unavailable {
+  background: #f1f5f9;
+  color: #64748b;
 }
 
 .component-summary {
@@ -203,6 +245,16 @@ h1 {
   color: var(--muted);
   font-size: 13px;
   line-height: 1.6;
+}
+
+.component-meta {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.component-note {
+  color: #92400e;
 }
 
 .component-empty {

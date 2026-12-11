@@ -6,6 +6,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/buyuhai/envready/internal/app"
+	"github.com/buyuhai/envready/internal/install"
 )
 
 // capturedEvent 是测试中收集到的一次事件。
@@ -28,19 +30,26 @@ type installCall struct {
 	raw []byte
 }
 
-// newTestService 构造一个带事件收集器的服务。
-func newTestService(t *testing.T, install installFunc) (*Service, *Controller, chan capturedEvent) {
+// newTestService 构造一个带事件收集器的服务（空环境根）。
+func newTestService(t *testing.T, installFn installFunc) (*Service, *Controller, chan capturedEvent) {
+	t.Helper()
+	return newTestServiceWithRoot(t, t.TempDir(), installFn)
+}
+
+// newTestServiceWithRoot 使用指定环境根构造服务；PATH 注入空目录，避免读到真实命令。
+func newTestServiceWithRoot(t *testing.T, envRoot string, installFn installFunc) (*Service, *Controller, chan capturedEvent) {
 	t.Helper()
 	svc, ctrl, err := NewService(Config{
 		IndexSource: "", // 空 = 内置示例清单
-		EnvRoot:     t.TempDir(),
+		EnvRoot:     envRoot,
 		Downloads:   t.TempDir(),
 		BackupDir:   t.TempDir(),
+		PathValue:   t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("NewService 失败：%v", err)
 	}
-	svc.core.install = install
+	svc.core.install = installFn
 
 	events := make(chan capturedEvent, 16)
 	ctrl.AttachEmitter(func(name string, data ...interface{}) {
@@ -143,12 +152,74 @@ func TestListComponentsAndGetComponent(t *testing.T) {
 	if wantSupported && detail.Versions[0].SizeBytes <= 0 {
 		t.Errorf("支持的平台应带有体积：%+v", detail.Versions[0])
 	}
+	if view.Components[0].Status != string(app.StateNotInstalled) {
+		t.Errorf("空环境根下卡片状态应为 notInstalled，得到 %q", view.Components[0].Status)
+	}
+	if detail.Status.State != string(app.StateNotInstalled) || len(detail.Status.Versions) != 0 {
+		t.Errorf("空环境根下详情状态不符：%+v", detail.Status)
+	}
 
 	if _, err := svc.GetComponent("missing"); !errors.Is(err, app.ErrComponentNotFound) {
 		t.Errorf("不存在的组件应返回 ErrComponentNotFound，得到 %v", err)
 	}
 	if _, err := svc.GetComponent("  "); !errors.Is(err, ErrInvalidOptions) {
 		t.Errorf("空组件名应返回 ErrInvalidOptions，得到 %v", err)
+	}
+}
+
+// TestListComponentsReflectsInstalledState 环境根里的真实安装会让卡片与详情显示 ready。
+func TestListComponentsReflectsInstalledState(t *testing.T) {
+	envRoot := t.TempDir()
+	dir := filepath.Join(envRoot, "mingw", "16.2.0")
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatalf("创建版本目录失败：%v", err)
+	}
+	command := "gcc"
+	if runtime.GOOS == "windows" {
+		command = "gcc.exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, command), []byte("x"), 0o755); err != nil {
+		t.Fatalf("写入命令失败：%v", err)
+	}
+	if err := install.WriteRecord(dir, install.Record{
+		Key:         "mingw",
+		Version:     "16.2.0",
+		Verified:    true,
+		InstalledAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("写入安装记录失败：%v", err)
+	}
+
+	svc, _, _ := newTestServiceWithRoot(t, envRoot, fakeInstallOK)
+
+	view, err := svc.ListComponents()
+	if err != nil {
+		t.Fatalf("ListComponents 失败：%v", err)
+	}
+	var card *ComponentCard
+	for i := range view.Components {
+		if view.Components[i].Key == "mingw" {
+			card = &view.Components[i]
+			break
+		}
+	}
+	if card == nil {
+		t.Fatal("列表里找不到 mingw")
+	}
+	if card.Status != string(app.StateReady) || card.ActiveVersion != "16.2.0" || card.InstalledVersions != 1 {
+		t.Errorf("mingw 卡片状态不符：%+v", *card)
+	}
+
+	detail, err := svc.GetComponent("mingw")
+	if err != nil {
+		t.Fatalf("GetComponent 失败：%v", err)
+	}
+	if detail.Status.State != string(app.StateReady) || len(detail.Status.Versions) != 1 {
+		t.Fatalf("详情状态不符：%+v", detail.Status)
+	}
+	if !detail.Status.Versions[0].Verified || !detail.Status.Versions[0].Active {
+		t.Errorf("版本状态不符：%+v", detail.Status.Versions[0])
 	}
 }
 

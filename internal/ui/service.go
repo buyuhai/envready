@@ -53,6 +53,8 @@ type Config struct {
 	Downloads string
 	// BackupDir 是环境变量备份目录。
 	BackupDir string
+	// PathValue 通常留空（读取用户 PATH）；测试或诊断可注入。
+	PathValue string
 }
 
 // CatalogSource 描述当前组件目录的来源；界面必须把它显示出来。
@@ -81,25 +83,49 @@ type CatalogView struct {
 
 // ComponentCard 是组件列表里的一个卡片（不含版本细节）。
 type ComponentCard struct {
-	Key       string   `json:"key"`
-	Name      string   `json:"name"`
-	Category  string   `json:"category"`
-	Summary   string   `json:"summary"`
-	Aliases   []string `json:"aliases"`
-	Supported bool     `json:"supported"`
+	Key               string   `json:"key"`
+	Name              string   `json:"name"`
+	Category          string   `json:"category"`
+	Summary           string   `json:"summary"`
+	Aliases           []string `json:"aliases"`
+	Supported         bool     `json:"supported"`
+	Status            string   `json:"status"`
+	StatusNote        string   `json:"statusNote"`
+	ActiveVersion     string   `json:"activeVersion"`
+	InstalledVersions int      `json:"installedVersions"`
+}
+
+// ComponentStatus 是组件在当前机器上的状态摘要。
+type ComponentStatus struct {
+	State         string          `json:"state"`
+	ActiveVersion string          `json:"activeVersion"`
+	ActiveDir     string          `json:"activeDir"`
+	ExternalPath  string          `json:"externalPath"`
+	Notes         []string        `json:"notes"`
+	Versions      []VersionStatus `json:"versions"`
+}
+
+// VersionStatus 是单个已安装版本的状态。
+type VersionStatus struct {
+	Version  string `json:"version"`
+	Dir      string `json:"dir"`
+	State    string `json:"state"`
+	Verified bool   `json:"verified"`
+	Active   bool   `json:"active"`
 }
 
 // ComponentDetail 是单个组件的详情（版本、体积、说明）。
 type ComponentDetail struct {
-	Key                   string        `json:"key"`
-	Name                  string        `json:"name"`
-	Category              string        `json:"category"`
-	Summary               string        `json:"summary"`
-	NotesForUser          string        `json:"notesForUser"`
-	License               string        `json:"license"`
-	OfficialPage          string        `json:"officialPage"`
-	RequiresSpaceFreePath bool          `json:"requiresSpaceFreePath"`
-	Versions              []VersionCard `json:"versions"`
+	Key                   string          `json:"key"`
+	Name                  string          `json:"name"`
+	Category              string          `json:"category"`
+	Summary               string          `json:"summary"`
+	NotesForUser          string          `json:"notesForUser"`
+	License               string          `json:"license"`
+	OfficialPage          string          `json:"officialPage"`
+	RequiresSpaceFreePath bool            `json:"requiresSpaceFreePath"`
+	Versions              []VersionCard   `json:"versions"`
+	Status                ComponentStatus `json:"status"`
 }
 
 // VersionCard 是一个版本的展示信息（只针对当前平台）。
@@ -232,6 +258,7 @@ func NewService(cfg Config) (*Service, *Controller, error) {
 	cfg.EnvRoot = strings.TrimSpace(cfg.EnvRoot)
 	cfg.Downloads = strings.TrimSpace(cfg.Downloads)
 	cfg.BackupDir = strings.TrimSpace(cfg.BackupDir)
+	cfg.PathValue = strings.TrimSpace(cfg.PathValue)
 
 	switch {
 	case cfg.EnvRoot == "":
@@ -255,17 +282,19 @@ func (s *Service) Version() string {
 	return buildinfo.Version
 }
 
-// ListComponents 返回组件目录（索引里的分类与卡片）。
+// ListComponents 返回组件目录（索引里的分类、卡片与当前状态）。
 //
 // 失败：目录来源读取/解析失败。
-// 副作用：首次调用可能发起一次 HTTPS 请求；结果会被缓存。
+// 副作用：首次调用可能发起 HTTPS 请求；会读取环境根与用户 PATH。结果会被缓存。
+//
+// 说明：S3 的组件数量很少，列表直接做完整检测以保证状态准确；
+// 组件数量增长后可拆成"列表基础检测 + 详情完整检测"。
 func (s *Service) ListComponents() (CatalogView, error) {
 	c := s.core
 	c.catalogMu.Lock()
-	defer c.catalogMu.Unlock()
-
 	cat, err := c.catalogLocked(context.Background())
 	if err != nil {
+		c.catalogMu.Unlock()
 		return CatalogView{}, fmt.Errorf("读取组件目录失败：%w", err)
 	}
 
@@ -288,7 +317,16 @@ func (s *Service) ListComponents() (CatalogView, error) {
 			Intro: category.Intro,
 		})
 	}
+
+	type pending struct {
+		key     string
+		comp    *component.Component
+		loadErr error
+		index   int
+	}
+	pendingList := make([]pending, 0, len(cat.Index.Components))
 	for _, entry := range cat.Index.Components {
+		idx := len(view.Components)
 		view.Components = append(view.Components, ComponentCard{
 			Key:       entry.Key,
 			Name:      entry.Name,
@@ -297,14 +335,46 @@ func (s *Service) ListComponents() (CatalogView, error) {
 			Aliases:   entry.Aliases,
 			Supported: entry.Supported,
 		})
+		if !entry.Supported {
+			// 不可用状态由卡片的 Supported 字段表达，前端显示"暂不可用"。
+			view.Components[idx].Status = string(app.StateNotInstalled)
+			continue
+		}
+		_, parsed, cerr := c.componentLocked(context.Background(), cat, entry.Key)
+		pendingList = append(pendingList, pending{
+			key: entry.Key, comp: parsed, loadErr: cerr, index: idx,
+		})
+	}
+	c.catalogMu.Unlock()
+
+	for _, p := range pendingList {
+		if p.loadErr != nil {
+			view.Components[p.index].Status = string(app.StateBroken)
+			view.Components[p.index].StatusNote = p.loadErr.Error()
+			continue
+		}
+		st, derr := app.Detect(context.Background(), app.DetectRequest{
+			Key:       p.key,
+			EnvRoot:   c.cfg.EnvRoot,
+			Component: p.comp,
+			PathValue: c.cfg.PathValue,
+		})
+		if derr != nil {
+			view.Components[p.index].Status = string(app.StateBroken)
+			view.Components[p.index].StatusNote = derr.Error()
+			continue
+		}
+		view.Components[p.index].Status = string(st.State)
+		view.Components[p.index].ActiveVersion = st.ActiveVersion
+		view.Components[p.index].InstalledVersions = len(st.Versions)
 	}
 	return view, nil
 }
 
-// GetComponent 返回单个组件的详情（版本、体积、说明）。
+// GetComponent 返回单个组件的详情（版本、体积、说明与当前状态）。
 //
 // 失败：组件名缺失、组件不存在/不可用、清单读取或校验失败。
-// 副作用：首次读取某组件时可能发起一次 HTTPS 请求；结果会被缓存。
+// 副作用：首次读取某组件时可能发起 HTTPS 请求；会读取环境根与用户 PATH。
 func (s *Service) GetComponent(key string) (ComponentDetail, error) {
 	k := strings.TrimSpace(key)
 	if k == "" {
@@ -313,20 +383,22 @@ func (s *Service) GetComponent(key string) (ComponentDetail, error) {
 
 	c := s.core
 	c.catalogMu.Lock()
-	defer c.catalogMu.Unlock()
-
 	cat, err := c.catalogLocked(context.Background())
 	if err != nil {
+		c.catalogMu.Unlock()
 		return ComponentDetail{}, fmt.Errorf("读取组件目录失败：%w", err)
 	}
 	entry, ok := cat.Index.Find(k)
 	if !ok {
+		c.catalogMu.Unlock()
 		return ComponentDetail{}, fmt.Errorf("%w: %s", app.ErrComponentNotFound, k)
 	}
 	if !entry.Supported {
+		c.catalogMu.Unlock()
 		return ComponentDetail{}, fmt.Errorf("%w: %s", app.ErrComponentUnsupported, k)
 	}
 	_, parsed, err := c.componentLocked(context.Background(), cat, k)
+	c.catalogMu.Unlock()
 	if err != nil {
 		return ComponentDetail{}, err
 	}
@@ -366,7 +438,45 @@ func (s *Service) GetComponent(key string) (ComponentDetail, error) {
 		}
 		detail.Versions = append(detail.Versions, card)
 	}
+
+	st, derr := app.Detect(context.Background(), app.DetectRequest{
+		Key:       k,
+		EnvRoot:   c.cfg.EnvRoot,
+		Component: parsed,
+		PathValue: c.cfg.PathValue,
+	})
+	if derr != nil {
+		detail.Status = ComponentStatus{
+			State:    string(app.StateBroken),
+			Notes:    []string{derr.Error()},
+			Versions: make([]VersionStatus, 0),
+		}
+	} else {
+		detail.Status = statusDTO(st)
+	}
 	return detail, nil
+}
+
+// statusDTO 把 detect 的结果转成前端可序列化的结构。
+func statusDTO(st app.ComponentStatus) ComponentStatus {
+	out := ComponentStatus{
+		State:         string(st.State),
+		ActiveVersion: st.ActiveVersion,
+		ActiveDir:     st.ActiveDir,
+		ExternalPath:  st.ExternalPath,
+		Notes:         st.Notes,
+		Versions:      make([]VersionStatus, 0, len(st.Versions)),
+	}
+	for _, v := range st.Versions {
+		out.Versions = append(out.Versions, VersionStatus{
+			Version:  v.Version,
+			Dir:      v.Dir,
+			State:    string(v.State),
+			Verified: v.Verified,
+			Active:   v.Active,
+		})
+	}
+	return out
 }
 
 // StartInstall 启动一次安装并立即返回任务信息；结果通过事件上报。

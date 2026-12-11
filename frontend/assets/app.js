@@ -56,20 +56,50 @@ document.documentElement.dataset.frontendReady = "true";
       return;
     }
 
+    const statusLabels = {
+      notInstalled: "未安装",
+      ready: "已装好",
+      unverified: "已装，待验证",
+      broken: "有问题",
+      unavailable: "暂不可用",
+    };
+
     for (const component of components) {
       const item = document.createElement("li");
       item.className = "component-item";
 
+      const head = document.createElement("div");
+      head.className = "component-head";
+
       const name = document.createElement("div");
       name.className = "component-name";
       name.textContent = component.name || component.key || "未命名组件";
-      item.append(name);
+      head.append(name);
+
+      const state = component.supported === false ? "unavailable" : component.status || "notInstalled";
+      const badge = document.createElement("span");
+      badge.className = "status-badge status-" + state;
+      badge.textContent = statusLabels[state] || "状态未知";
+      head.append(badge);
+      item.append(head);
 
       if (component.summary) {
         const summary = document.createElement("div");
         summary.className = "component-summary";
         summary.textContent = component.summary;
         item.append(summary);
+      }
+      if (component.activeVersion) {
+        const active = document.createElement("div");
+        active.className = "component-meta";
+        active.textContent = "当前版本 " + component.activeVersion;
+        item.append(active);
+      }
+      if (component.statusNote) {
+        const note = document.createElement("div");
+        note.className = "component-meta component-note";
+        note.textContent = component.statusNote;
+        item.append(note);
       }
       list.append(item);
     }
