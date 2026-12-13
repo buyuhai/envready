@@ -942,12 +942,19 @@
       detail.append(summary, pre);
       li.append(detail);
 
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.className = "button secondary result-copy";
-      copy.dataset.action = "copy-diagnostics";
-      copy.textContent = "复制诊断信息";
-      li.append(copy);
+      const diagnostics = document.createElement("button");
+      diagnostics.type = "button";
+      diagnostics.className = "button secondary result-copy";
+      diagnostics.dataset.action = "open-diagnostics";
+      diagnostics.textContent = "查看诊断信息";
+      li.append(diagnostics);
+
+      const settings = document.createElement("button");
+      settings.type = "button";
+      settings.className = "button secondary result-copy";
+      settings.dataset.action = "open-settings";
+      settings.textContent = "打开设置（代理）";
+      li.append(settings);
     } else if (result.status === "cancelled") {
       meta.textContent =
         "已取消（" + (PHASE_LABELS[result.phase] || "安装过程中") + "）。";
@@ -985,11 +992,11 @@
       case "extract":
         return "检查磁盘剩余空间，或暂时关闭会拦截文件的软件后重试。";
       case "verify":
-        return "重试一次；仍然失败就复制诊断信息发给老师。";
+        return "重试一次；仍然失败就查看诊断信息并发给老师。";
       case "configure":
-        return "重试一次；仍然失败就复制诊断信息发给老师。";
+        return "重试一次；仍然失败就查看诊断信息并发给老师。";
       default:
-        return "重新打开程序后重试；如果一直失败，复制诊断信息发给老师。";
+        return "重新打开程序后重试；如果一直失败，查看诊断信息并发给老师。";
     }
   }
 
@@ -1267,7 +1274,6 @@
     const dialog = document.querySelector("[data-history-dialog]");
     const list = document.querySelector("[data-history-list]");
     const empty = document.querySelector("[data-history-empty]");
-    const feedback = document.querySelector("[data-diagnostics-feedback]");
     if (!dialog || !list || !empty) {
       return;
     }
@@ -1279,10 +1285,6 @@
     list.replaceChildren();
     empty.hidden = true;
     empty.textContent = "还没有记录。";
-    if (feedback) {
-      feedback.hidden = true;
-      feedback.textContent = "已复制诊断信息。";
-    }
     try {
       const entries = await service().History();
       if (!entries || !entries.length) {
@@ -1327,24 +1329,165 @@
     }
   }
 
-  async function copyDiagnostics(button) {
+  async function openDiagnostics() {
+    const dialog = document.querySelector("[data-diagnostics-dialog]");
+    const pre = document.querySelector("[data-diagnostics-text]");
+    const status = document.querySelector("[data-diagnostics-status]");
+    if (!dialog || !pre) {
+      return;
+    }
     if (!service() || !service().Diagnostics) {
       showError("诊断信息服务不可用，请重新打开程序。");
       return;
     }
-    const feedback = document.querySelector("[data-diagnostics-feedback]");
+    if (status) {
+      status.hidden = true;
+      status.classList.remove("is-error");
+    }
+    pre.textContent = "";
     try {
       const text = await service().Diagnostics();
-      await copyText(text, button);
-      if (feedback) {
-        feedback.textContent = "已复制诊断信息。";
-        feedback.hidden = false;
+      pre.textContent = text;
+    } catch (err) {
+      if (status) {
+        status.textContent = "生成诊断信息失败：" + errorMessage(err);
+        status.classList.add("is-error");
+        status.hidden = false;
+      }
+    }
+    if (typeof dialog.showModal === "function") {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+    } else {
+      dialog.setAttribute("open", "");
+    }
+  }
+
+  function closeDiagnostics() {
+    const dialog = document.querySelector("[data-diagnostics-dialog]");
+    if (!dialog) {
+      return;
+    }
+    if (typeof dialog.close === "function" && dialog.open) {
+      dialog.close();
+    } else {
+      dialog.removeAttribute("open");
+    }
+  }
+
+  async function copyDiagnosticsText(button) {
+    const pre = document.querySelector("[data-diagnostics-text]");
+    const status = document.querySelector("[data-diagnostics-status]");
+    if (!pre || !pre.textContent) {
+      return;
+    }
+    await copyText(pre.textContent, button);
+    if (status) {
+      status.textContent = "已复制诊断信息。";
+      status.classList.remove("is-error");
+      status.hidden = false;
+    }
+  }
+
+  function setHelpStatus(text, isError) {
+    const el = document.querySelector("[data-help-status]");
+    if (!el) {
+      return;
+    }
+    if (!text) {
+      el.hidden = true;
+      el.textContent = "";
+      el.classList.remove("is-error");
+      return;
+    }
+    el.textContent = text;
+    el.hidden = false;
+    el.classList.toggle("is-error", Boolean(isError));
+  }
+
+  function setHelpOutput(text) {
+    const el = document.querySelector("[data-help-output]");
+    if (!el) {
+      return;
+    }
+    if (!text) {
+      el.hidden = true;
+      el.textContent = "";
+      return;
+    }
+    el.textContent = text;
+    el.hidden = false;
+  }
+
+  async function helpVerify() {
+    if (!service() || !service().VerifyInstall) {
+      setHelpStatus("重新验证服务不可用，请重新打开程序。", true);
+      return;
+    }
+    setHelpOutput("");
+    setHelpStatus("正在重新验证 C/C++ 安装…", false);
+    try {
+      const res = await service().VerifyInstall("mingw", "");
+      let text = "自检通过";
+      if (res.verifyVersion) {
+        text += "（版本 " + res.verifyVersion + "）";
+      }
+      if (res.smokeChecked) {
+        text += "；冒烟验证通过";
+      }
+      setHelpStatus(text + "。", false);
+      setHelpOutput(res.output || "");
+    } catch (err) {
+      setHelpStatus(
+        "重新验证没有通过。可能是编译器文件被杀毒软件删除，或安装不完整。",
+        true
+      );
+      setHelpOutput("技术细节：\n" + errorMessage(err));
+    }
+  }
+
+  async function helpEditor() {
+    const desk = desktop();
+    if (!desk || !desk.ChooseFolder) {
+      setHelpStatus("当前界面无法打开文件夹选择窗口。", true);
+      return;
+    }
+    if (!service() || !service().PrepareEditorProject) {
+      setHelpStatus("编辑器配置服务不可用，请重新打开程序。", true);
+      return;
+    }
+    const folder = await desk.ChooseFolder({
+      title: "选择你的代码文件夹",
+      defaultDirectory: "",
+    });
+    if (!folder) {
+      return;
+    }
+    setHelpOutput("");
+    setHelpStatus("正在生成 VS Code 配置…", false);
+    try {
+      const res = await service().PrepareEditorProject({
+        key: "mingw",
+        version: "",
+        folder,
+        createExample: false,
+      });
+      setHelpStatus(
+        "配置已生成：" +
+          res.folder +
+          "。在 VS Code 里打开这个文件夹，按 Ctrl+Shift+B 编译，按 F5 运行/调试。",
+        false
+      );
+      if (res.warnings && res.warnings.length) {
+        setHelpOutput(res.warnings.join("\n"));
       }
     } catch (err) {
-      if (feedback) {
-        feedback.textContent = "生成诊断信息失败：" + errorMessage(err);
-        feedback.hidden = false;
-      }
+      setHelpStatus(
+        "这次没能生成 VS Code 配置。请确认 C/C++ 已经安装好，然后再试一次。",
+        true
+      );
+      setHelpOutput("技术细节：\n" + errorMessage(err));
     }
   }
 
@@ -1353,6 +1496,8 @@
     if (!dialog) {
       return;
     }
+    setHelpStatus("", false);
+    setHelpOutput("");
     if (typeof dialog.showModal === "function") {
       if (!dialog.open) {
         dialog.showModal();
@@ -1658,8 +1803,24 @@
         case "close-history":
           closeHistory();
           break;
-        case "copy-diagnostics":
-          await copyDiagnostics(action);
+        case "open-diagnostics":
+          await openDiagnostics();
+          break;
+        case "close-diagnostics":
+          closeDiagnostics();
+          break;
+        case "copy-diagnostics-text":
+          await copyDiagnosticsText(action);
+          break;
+        case "help-verify":
+          await helpVerify();
+          break;
+        case "help-editor":
+          await helpEditor();
+          break;
+        case "help-settings":
+          closeHelp();
+          await openSettings();
           break;
         case "open-help":
           openHelp();

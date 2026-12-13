@@ -100,7 +100,7 @@ func PrepareEditorProject(ctx context.Context, req EditorRequest) (EditorResult,
 		return EditorResult{}, err
 	}
 
-	dir, version, err := chooseEditorInstall(st, strings.TrimSpace(req.Version))
+	dir, version, err := chooseInstalledVersion(st, strings.TrimSpace(req.Version))
 	if err != nil {
 		return EditorResult{}, err
 	}
@@ -159,8 +159,8 @@ func PrepareEditorProject(ctx context.Context, req EditorRequest) (EditorResult,
 	}, nil
 }
 
-// chooseEditorInstall 选出要生成配置的安装目录。
-func chooseEditorInstall(st ComponentStatus, version string) (string, string, error) {
+// chooseInstalledVersion 选出要生成配置的安装目录。
+func chooseInstalledVersion(st ComponentStatus, version string) (string, string, error) {
 	if version != "" {
 		for _, v := range st.Versions {
 			if v.Version == version && v.Dir != "" {

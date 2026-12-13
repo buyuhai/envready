@@ -203,12 +203,11 @@
       <ul class="history-list" data-history-list></ul>
       <p class="history-empty" data-history-empty hidden>还没有记录。</p>
       <div class="actions">
-        <button class="button secondary" type="button" data-action="copy-diagnostics">
-          复制诊断信息
+        <button class="button secondary" type="button" data-action="open-diagnostics">
+          查看诊断信息
         </button>
         <button class="button primary" type="button" data-action="close-history">关闭</button>
       </div>
-      <p class="copy-feedback" data-diagnostics-feedback hidden>已复制诊断信息。</p>
     </dialog>
 
     <dialog class="sheet" data-help-dialog aria-labelledby="help-title">
@@ -275,15 +274,26 @@
         </details>
       </div>
 
-      <div class="actions">
+      <div class="help-actions">
+        <button class="button secondary" type="button" data-action="help-verify">
+          重新验证 C/C++ 安装
+        </button>
+        <button class="button secondary" type="button" data-action="help-editor">
+          重新生成 VS Code 配置
+        </button>
+        <button class="button secondary" type="button" data-action="help-settings">
+          打开设置
+        </button>
         <button class="button secondary" type="button" data-action="help-history">
           查看我做过什么
         </button>
-        <button class="button secondary" type="button" data-action="copy-diagnostics">
-          复制诊断信息
+        <button class="button secondary" type="button" data-action="open-diagnostics">
+          查看诊断信息
         </button>
         <button class="button primary" type="button" data-action="close-help">关闭</button>
       </div>
+      <p class="settings-status" data-help-status aria-live="polite" hidden></p>
+      <pre class="help-output" data-help-output hidden></pre>
     </dialog>
 
     <dialog class="sheet" data-settings-dialog aria-labelledby="settings-title">
@@ -342,13 +352,41 @@
         <p class="settings-empty" data-versions-empty hidden>还没有安装版本。</p>
       </section>
 
-      <p class="settings-status" data-settings-status hidden></p>
+      <p class="settings-status" data-settings-status aria-live="polite" hidden></p>
 
       <div class="actions">
-        <button class="button secondary" type="button" data-action="copy-diagnostics">
-          复制诊断信息
+        <button class="button secondary" type="button" data-action="open-diagnostics">
+          查看诊断信息
         </button>
         <button class="button primary" type="button" data-action="close-settings">
+          关闭
+        </button>
+      </div>
+    </dialog>
+
+    <dialog class="sheet" data-diagnostics-dialog aria-labelledby="diagnostics-title">
+      <div class="sheet-head">
+        <h2 id="diagnostics-title">诊断信息</h2>
+        <button
+          class="icon-button"
+          type="button"
+          data-action="close-diagnostics"
+          aria-label="关闭"
+        >
+          ×
+        </button>
+      </div>
+      <p class="sheet-lede">
+        下面是可以发给老师或开发者的内容。用户名、主机名、下载地址里的查询参数已经隐藏；
+        请先看一眼再复制。
+      </p>
+      <pre class="diagnostics-text" data-diagnostics-text></pre>
+      <p class="settings-status" data-diagnostics-status aria-live="polite" hidden></p>
+      <div class="actions">
+        <button class="button secondary" type="button" data-action="copy-diagnostics-text">
+          复制
+        </button>
+        <button class="button primary" type="button" data-action="close-diagnostics">
           关闭
         </button>
       </div>

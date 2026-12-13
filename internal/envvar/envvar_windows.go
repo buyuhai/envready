@@ -348,7 +348,9 @@ func Apply(p Plan) (Change, error) {
 		}
 	}
 
+	change.ReadBackOK = true
 	broadcaster()
+	change.Broadcasted = true
 	return change, nil
 }
 

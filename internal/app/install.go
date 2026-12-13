@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/buyuhai/envready/internal/component"
+	"github.com/buyuhai/envready/internal/download"
 	"github.com/buyuhai/envready/internal/envvar"
 	"github.com/buyuhai/envready/internal/install"
 	"github.com/buyuhai/envready/internal/manifest"
@@ -43,6 +44,10 @@ type InstallRequest struct {
 	Runner install.Runner
 	// OnPhase 在安装进入下载 / 解压 / 自检 / 写环境变量时调用，可为 nil。
 	OnPhase func(Phase)
+	// OnDownloadEvent 接收下载镜像、重试与校验事件，可为 nil。
+	OnDownloadEvent func(download.Event)
+	// OnEnvChange 在环境变量写入后（无论成功失败）收到变更凭据，可为 nil。
+	OnEnvChange func(envvar.Change, error)
 }
 
 // InstallResult 是一次安装的结果。
@@ -116,16 +121,17 @@ func installParsed(ctx context.Context, req InstallRequest, raw []byte) (Install
 	}
 
 	res, err := install.Run(ctx, install.Request{
-		Component: c,
-		Version:   ver,
-		Platform:  plat,
-		EnvRoot:   req.EnvRoot,
-		Downloads: req.Downloads,
-		Client:    req.Client,
-		Progress:  adaptProgress(req.Progress),
-		Force:     req.Force,
-		Runner:    req.Runner,
-		OnPhase:   req.OnPhase,
+		Component:       c,
+		Version:         ver,
+		Platform:        plat,
+		EnvRoot:         req.EnvRoot,
+		Downloads:       req.Downloads,
+		Client:          req.Client,
+		Progress:        adaptProgress(req.Progress),
+		Force:           req.Force,
+		Runner:          req.Runner,
+		OnPhase:         req.OnPhase,
+		OnDownloadEvent: req.OnDownloadEvent,
 	})
 	if err != nil {
 		return InstallResult{}, err
@@ -158,6 +164,9 @@ func installParsed(ctx context.Context, req InstallRequest, raw []byte) (Install
 			Position:  c.Env.Path.Position,
 			BackupDir: req.BackupDir,
 		})
+		if req.OnEnvChange != nil {
+			req.OnEnvChange(change, aerr)
+		}
 		if aerr != nil {
 			// 程序已经装好，只是环境没生效：保留目录，明确告知而不是假装成功
 			return out, fmt.Errorf("程序已安装到 %s，但写入环境变量失败：%w", res.Dir, aerr)

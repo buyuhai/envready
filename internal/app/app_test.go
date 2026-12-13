@@ -220,6 +220,7 @@ func TestInstallEndToEnd(t *testing.T) {
 	manifestPath := writeManifest(t, dir, c)
 
 	envRoot := filepath.Join(t.TempDir(), "envs")
+	var kinds []string
 	res, err := Install(context.Background(), InstallRequest{
 		Key:            "demo",
 		ManifestSource: manifestPath,
@@ -231,6 +232,7 @@ func TestInstallEndToEnd(t *testing.T) {
 		Runner: func(context.Context, string, ...string) ([]byte, error) {
 			return []byte("tool 1.0.0"), nil
 		},
+		OnDownloadEvent: func(e DownloadEvent) { kinds = append(kinds, e.Kind) },
 	})
 	if err != nil {
 		t.Fatalf("安装失败: %v", err)
@@ -246,5 +248,16 @@ func TestInstallEndToEnd(t *testing.T) {
 	}
 	if _, serr := os.Stat(res.Dir); serr != nil {
 		t.Errorf("安装目录不存在: %v", serr)
+	}
+	want := map[string]bool{DownloadEventMirrorSelected: false, DownloadEventChecksumOK: false}
+	for _, kind := range kinds {
+		if _, ok := want[kind]; ok {
+			want[kind] = true
+		}
+	}
+	for kind, seen := range want {
+		if !seen {
+			t.Errorf("安装没有收到下载事件 %s：%v", kind, kinds)
+		}
 	}
 }

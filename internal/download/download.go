@@ -77,6 +77,33 @@ type Options struct {
 	Progress func(Progress)
 	// Retries 是每个镜像的重试次数；<=0 时取默认值 2。
 	Retries int
+	// Event 接收镜像选择、续传、重试与校验结果；可为 nil。
+	Event func(Event)
+}
+
+// 下载诊断事件类型。
+const (
+	EventMirrorSelected = "mirror.selected"
+	EventResume         = "resume"
+	EventAttemptStart   = "attempt.start"
+	EventAttemptFailed  = "attempt.failed"
+	EventRetry          = "retry"
+	EventChecksumOK     = "checksum.ok"
+	EventChecksumFailed = "checksum.failed"
+	EventComplete       = "complete"
+	EventFailed         = "failed"
+)
+
+// Event 是一次下载诊断事件。
+//
+// 它不携带 error 类型，便于上层直接转成结构化日志；错误信息放在 Message。
+type Event struct {
+	Kind       string
+	Mirror     string
+	Attempt    int
+	Downloaded int64
+	Total      int64
+	Message    string
 }
 
 // Progress 是一次进度汇报。
@@ -170,8 +197,14 @@ func Fetch(ctx context.Context, opts Options) (Result, error) {
 
 	candidates := probeMirrors(ctx, client, urls, opts.Headers)
 	if len(candidates) == 0 {
+		reportEvent(opts.Event, Event{Kind: EventFailed, Message: ErrAllMirrors.Error()})
 		return Result{}, ErrAllMirrors
 	}
+	reportEvent(opts.Event, Event{
+		Kind:    EventMirrorSelected,
+		Mirror:  candidates[0].url,
+		Message: fmt.Sprintf("可用镜像 %d 个", len(candidates)),
+	})
 
 	retries := opts.Retries
 	if retries <= 0 {
@@ -179,6 +212,13 @@ func Fetch(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	offset := loadResumeOffset(partPath, metaPath, opts)
+	if offset > 0 {
+		reportEvent(opts.Event, Event{
+			Kind:       EventResume,
+			Downloaded: offset,
+			Message:    "从已有的 .part 继续下载",
+		})
+	}
 
 	var lastErr error
 	for _, c := range candidates {
@@ -186,16 +226,34 @@ func Fetch(ctx context.Context, opts Options) (Result, error) {
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
+			reportEvent(opts.Event, Event{
+				Kind:    EventAttemptStart,
+				Mirror:  c.url,
+				Attempt: attempt + 1,
+			})
 
 			size, sum, err := fetchTo(ctx, partPath, metaPath, c.url, offset, opts, client)
 			if err == nil {
 				res, ferr := finish(dest, partPath, metaPath, c.url, size, sum, opts)
 				if ferr == nil {
+					reportEvent(opts.Event, Event{
+						Kind:       EventComplete,
+						Mirror:     res.Mirror,
+						Downloaded: res.Size,
+						Total:      res.Size,
+						Message:    "下载完成",
+					})
 					return res, nil
 				}
 				err = ferr
 			}
 			lastErr = err
+			reportEvent(opts.Event, Event{
+				Kind:    EventAttemptFailed,
+				Mirror:  c.url,
+				Attempt: attempt + 1,
+				Message: err.Error(),
+			})
 
 			// 上游把包换掉了（ETag 变化）：之前的 .part 已经对不上，必须从头下
 			if errors.Is(err, ErrETagChanged) {
@@ -226,6 +284,12 @@ func Fetch(ctx context.Context, opts Options) (Result, error) {
 			if ctx.Err() != nil {
 				return Result{}, ctx.Err()
 			}
+			reportEvent(opts.Event, Event{
+				Kind:    EventRetry,
+				Mirror:  c.url,
+				Attempt: attempt + 1,
+				Message: err.Error(),
+			})
 			sleepBackoff(ctx, attempt)
 		}
 	}
@@ -233,6 +297,7 @@ func Fetch(ctx context.Context, opts Options) (Result, error) {
 	if lastErr == nil {
 		lastErr = ErrAllMirrors
 	}
+	reportEvent(opts.Event, Event{Kind: EventFailed, Message: lastErr.Error()})
 	return Result{}, fmt.Errorf("%w: %v", ErrAllMirrors, lastErr)
 }
 
@@ -408,10 +473,23 @@ func fetchTo(ctx context.Context, partPath, metaPath, url string, offset int64, 
 // finish 校验并把 .part 改名为最终文件。
 func finish(dest, partPath, metaPath, mirror string, size int64, sum string, opts Options) (Result, error) {
 	if opts.SHA256 != "" && !strings.EqualFold(sum, opts.SHA256) {
+		reportEvent(opts.Event, Event{
+			Kind:       EventChecksumFailed,
+			Mirror:     mirror,
+			Downloaded: size,
+			Message:    fmt.Sprintf("校验和不符：期望 %s，实际 %s", opts.SHA256, sum),
+		})
 		resetPart(partPath, metaPath)
 		return Result{}, fmt.Errorf("%w: 期望 %s，实际 %s", ErrChecksum, opts.SHA256, sum)
 	}
 	if opts.Size > 0 && size != opts.Size {
+		reportEvent(opts.Event, Event{
+			Kind:       EventChecksumFailed,
+			Mirror:     mirror,
+			Downloaded: size,
+			Total:      opts.Size,
+			Message:    fmt.Sprintf("文件大小不符：期望 %d，实际 %d", opts.Size, size),
+		})
 		resetPart(partPath, metaPath)
 		return Result{}, fmt.Errorf("%w: 期望 %d，实际 %d", ErrSize, opts.Size, size)
 	}
@@ -419,7 +497,26 @@ func finish(dest, partPath, metaPath, mirror string, size int64, sum string, opt
 		return Result{}, fmt.Errorf("重命名到最终文件失败: %w", err)
 	}
 	_ = os.Remove(metaPath)
+	note := "上游未提供校验和"
+	if opts.SHA256 != "" {
+		note = "校验通过"
+	}
+	reportEvent(opts.Event, Event{
+		Kind:       EventChecksumOK,
+		Mirror:     mirror,
+		Downloaded: size,
+		Total:      size,
+		Message:    note,
+	})
 	return Result{Path: dest, Size: size, SHA256: sum, Verified: opts.SHA256 != "", Mirror: mirror}, nil
+}
+
+// reportEvent 安全地调用诊断事件回调。
+func reportEvent(fn func(Event), e Event) {
+	if fn == nil {
+		return
+	}
+	fn(e)
 }
 
 // reportProgress 安全地调用进度回调。

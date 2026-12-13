@@ -75,6 +75,8 @@ type Request struct {
 	Runner Runner
 	// OnPhase 在进入下载 / 解压 / 自检阶段时调用，可为 nil。
 	OnPhase func(Phase)
+	// OnDownloadEvent 接收下载镜像、重试与校验事件，可为 nil。
+	OnDownloadEvent func(download.Event)
 }
 
 // Result 是安装结果。
@@ -144,6 +146,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		Headers:  req.Platform.Headers,
 		Client:   req.Client,
 		Progress: req.Progress,
+		Event:    req.OnDownloadEvent,
 	})
 	if err != nil {
 		return Result{}, err

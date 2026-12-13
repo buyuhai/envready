@@ -109,6 +109,7 @@ func Apply(p Plan) (Change, error) {
 	if string(got) != newContent {
 		return change, fmt.Errorf("shell 配置回读不一致（%s）", rc)
 	}
+	change.ReadBackOK = true
 	return change, nil
 }
 

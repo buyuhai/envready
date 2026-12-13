@@ -237,15 +237,15 @@ func TestChooseEditorInstall(t *testing.T) {
 			{Version: "15.0.0", Dir: "/envs/15.0.0"},
 		},
 	}
-	dir, version, err := chooseEditorInstall(st, "")
+	dir, version, err := chooseInstalledVersion(st, "")
 	if err != nil || dir != "/envs/16.2.0" || version != "16.2.0" {
 		t.Fatalf("激活版本 = %q %q %v", dir, version, err)
 	}
-	dir, version, err = chooseEditorInstall(st, "15.0.0")
+	dir, version, err = chooseInstalledVersion(st, "15.0.0")
 	if err != nil || dir != "/envs/15.0.0" || version != "15.0.0" {
 		t.Fatalf("指定版本 = %q %q %v", dir, version, err)
 	}
-	if _, _, err := chooseEditorInstall(st, "14.0.0"); !errors.Is(err, ErrNoManagedInstall) {
+	if _, _, err := chooseInstalledVersion(st, "14.0.0"); !errors.Is(err, ErrNoManagedInstall) {
 		t.Fatalf("未知版本错误 = %v", err)
 	}
 }

@@ -163,6 +163,16 @@ type EditorProjectOptions struct {
 	CreateExample bool `json:"createExample"`
 }
 
+// VerifyResult 是重新验证的结果。
+type VerifyResult struct {
+	Key           string `json:"key"`
+	Version       string `json:"version"`
+	Dir           string `json:"dir"`
+	VerifyVersion string `json:"verifyVersion"`
+	Output        string `json:"output"`
+	SmokeChecked  bool   `json:"smokeChecked"`
+}
+
 // EditorProject 是编辑器配置的生成结果。
 type EditorProject struct {
 	Folder   string   `json:"folder"`
@@ -266,6 +276,9 @@ type HistoryEntry struct {
 // installFunc 是安装操作的抽象，测试可注入假实现。
 type installFunc func(context.Context, app.InstallRequest, []byte) (app.InstallResult, error)
 
+// verifyFunc 是重新验证的抽象，测试可注入假实现。
+type verifyFunc func(context.Context, app.VerifyRequest) (app.VerifyResult, error)
+
 // Service 是唯一交给 Wails Bind 的对象；它的导出方法都会成为前端 API。
 type Service struct {
 	core *core
@@ -281,6 +294,7 @@ type Controller struct {
 type core struct {
 	cfg     Config
 	install installFunc
+	verify  verifyFunc
 	log     *logging.Logger
 
 	settingsMu sync.RWMutex
@@ -356,6 +370,7 @@ func NewService(cfg Config) (*Service, *Controller, error) {
 	c := &core{
 		cfg:        cfg,
 		install:    app.InstallFromManifest,
+		verify:     app.VerifyInstalled,
 		log:        logger,
 		settings:   settings,
 		httpc:      client,
@@ -618,6 +633,65 @@ func statusDTO(st app.ComponentStatus) ComponentStatus {
 	return out
 }
 
+// VerifyInstall 对已安装组件重新执行自检与冒烟验证。
+//
+// 失败：缺少组件名、组件不存在、没有自管安装、清单缺少自检定义、命令执行失败。
+// 副作用：只读安装目录并启动验证子进程；不重新下载、不改环境变量。
+func (s *Service) VerifyInstall(key, version string) (VerifyResult, error) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return VerifyResult{}, fmt.Errorf("%w: 缺少组件名", ErrInvalidOptions)
+	}
+	c := s.core
+	_, parsed, err := c.component(context.Background(), k)
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	res, err := c.verify(context.Background(), app.VerifyRequest{
+		Key:       k,
+		Version:   strings.TrimSpace(version),
+		EnvRoot:   c.cfg.EnvRoot,
+		Component: parsed,
+		PathValue: c.cfg.PathValue,
+	})
+	if err != nil {
+		c.history(fmt.Sprintf("重新验证 %s 没有通过（原因已写入诊断信息）", k))
+		c.logEvent(logging.Entry{
+			Level:     logging.LevelError,
+			Module:    "ui",
+			Action:    "verify.failed",
+			Component: k,
+			Version:   version,
+			Result:    "failed",
+			Message:   err.Error(),
+		})
+		return VerifyResult{}, err
+	}
+	note := "通过"
+	if res.VerifyVersion != "" {
+		note = "通过（版本 " + res.VerifyVersion + "）"
+	}
+	c.history(fmt.Sprintf("重新验证 %s %s %s", k, res.Version, note))
+	c.logEvent(logging.Entry{
+		Level:     logging.LevelInfo,
+		Module:    "ui",
+		Action:    "verify.done",
+		Component: k,
+		Version:   res.Version,
+		Result:    "ok",
+		Message:   note,
+		Detail:    fmt.Sprintf("smoke=%v 目录=%s", res.SmokeChecked, res.Dir),
+	})
+	return VerifyResult{
+		Key:           res.Key,
+		Version:       res.Version,
+		Dir:           res.Dir,
+		VerifyVersion: res.VerifyVersion,
+		Output:        res.Output,
+		SmokeChecked:  res.SmokeChecked,
+	}, nil
+}
+
 // PrepareEditorProject 为已安装的 C/C++ 生成 VS Code 配置（可选创建练习项目）。
 //
 // 失败：缺少组件名/文件夹、组件不存在、组件不支持、没有自管安装、缺少工具或头文件、写盘失败。
@@ -648,6 +722,16 @@ func (s *Service) PrepareEditorProject(opts EditorProjectOptions) (EditorProject
 		PathValue:     c.cfg.PathValue,
 	})
 	if err != nil {
+		c.history("生成 VS Code 配置失败（原因已写入诊断信息）")
+		c.logEvent(logging.Entry{
+			Level:     logging.LevelError,
+			Module:    "ui",
+			Action:    "editor.failed",
+			Component: key,
+			Version:   strings.TrimSpace(opts.Version),
+			Result:    "failed",
+			Message:   err.Error(),
+		})
 		return EditorProject{}, err
 	}
 	c.history(fmt.Sprintf("生成 VS Code 配置：%s（%d 个文件）", res.Folder, len(res.Files)))
@@ -849,7 +933,7 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 	defer func() {
 		if r := recover(); r != nil {
 			c.finish(info.ID)
-			c.history(fmt.Sprintf("安装 %s 时发生内部错误：%v", info.Key, r))
+			c.history(fmt.Sprintf("安装 %s 时发生内部错误（原因已写入诊断信息）", info.Key))
 			c.logEvent(logging.Entry{
 				Level:     logging.LevelError,
 				Module:    "ui",
@@ -869,13 +953,15 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 	}()
 
 	req := app.InstallRequest{
-		Key:       info.Key,
-		Version:   info.Version,
-		EnvRoot:   c.cfg.EnvRoot,
-		Downloads: c.cfg.Downloads,
-		BackupDir: c.cfg.BackupDir,
-		Client:    c.httpClient(),
-		Force:     opts.Force,
+		Key:             info.Key,
+		Version:         info.Version,
+		EnvRoot:         c.cfg.EnvRoot,
+		Downloads:       c.cfg.Downloads,
+		BackupDir:       c.cfg.BackupDir,
+		Client:          c.httpClient(),
+		Force:           opts.Force,
+		OnDownloadEvent: func(e app.DownloadEvent) { c.logDownloadEvent(info, e) },
+		OnEnvChange:     func(ch app.EnvChange, err error) { c.logEnvChange(info, ch, err) },
 		OnPhase: func(p app.Phase) {
 			currentPhase = string(p)
 			c.history(fmt.Sprintf("%s %s", phaseLabel(p), info.Key))
@@ -929,7 +1015,7 @@ func (c *core) runInstall(ctx context.Context, cancel context.CancelFunc, info T
 			})
 			return
 		}
-		c.history(fmt.Sprintf("安装 %s 失败：%s", info.Key, err.Error()))
+		c.history(fmt.Sprintf("安装 %s 失败（原因已写入诊断信息）", info.Key))
 		c.logEvent(logging.Entry{
 			Level:      logging.LevelError,
 			Module:     "ui",
@@ -1013,6 +1099,58 @@ func (c *core) logEvent(e logging.Entry) {
 	if c.log != nil {
 		_ = c.log.Log(e)
 	}
+}
+
+// logDownloadEvent 把下载引擎的内部事件转成结构化日志。
+func (c *core) logDownloadEvent(info TaskInfo, e app.DownloadEvent) {
+	level := logging.LevelInfo
+	switch e.Kind {
+	case app.DownloadEventAttemptFailed, app.DownloadEventChecksumFailed, app.DownloadEventFailed:
+		level = logging.LevelWarn
+	}
+	c.logEvent(logging.Entry{
+		Level:     level,
+		Module:    "download",
+		Action:    e.Kind,
+		Component: info.Key,
+		Version:   info.Version,
+		Result:    e.Kind,
+		Message:   e.Message,
+		Detail: fmt.Sprintf("mirror=%s attempt=%d downloaded=%d total=%d",
+			e.Mirror, e.Attempt, e.Downloaded, e.Total),
+	})
+}
+
+// logEnvChange 记录环境变量变更的备份、广播与回读结果（不记录完整 PATH）。
+func (c *core) logEnvChange(info TaskInfo, ch app.EnvChange, err error) {
+	if strings.TrimSpace(ch.Component) == "" {
+		return
+	}
+	level := logging.LevelInfo
+	result := "applied"
+	message := "环境变量已更新"
+	if err != nil {
+		level = logging.LevelWarn
+		result = "failed"
+		message = err.Error()
+	}
+	c.logEvent(logging.Entry{
+		Level:     level,
+		Module:    "envvar",
+		Action:    "apply",
+		Component: ch.Component,
+		Version:   info.Version,
+		Result:    result,
+		Message:   message,
+		Detail: fmt.Sprintf("backup=%s old_path=%s new_path=%s rc=%s broadcast=%v readback=%v",
+			ch.BackupFile,
+			logging.SummarizeValue(ch.OldPath),
+			logging.SummarizeValue(ch.NewPath),
+			ch.RcFile,
+			ch.Broadcasted,
+			ch.ReadBackOK,
+		),
+	})
 }
 
 // versionLabel 把请求里的空版本解释为推荐版本。

@@ -54,6 +54,10 @@ type Change struct {
 	NewPath string
 	// RcFile 是 Unix 上被修改的 shell 配置文件（Windows 上为空）。
 	RcFile string
+	// Broadcasted 表示是否已向系统广播环境变更（Unix 不适用，保持 false）。
+	Broadcasted bool
+	// ReadBackOK 表示写入后回读比对是否通过。
+	ReadBackOK bool
 }
 
 // normalizePosition 把空值与未知值统一成 Prepend。

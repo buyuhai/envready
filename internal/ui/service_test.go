@@ -93,7 +93,7 @@ func TestServiceOnlyExposesFrontendAPI(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		got = append(got, typ.Method(i).Name)
 	}
-	want := []string{"Backups", "CancelInstall", "CurrentTask", "Diagnostics", "Environment", "GetComponent", "History", "ListComponents", "PrepareEditorProject", "RemoveVersion", "RestoreBackup", "SaveSettings", "Settings", "StartInstall", "Version", "Versions"}
+	want := []string{"Backups", "CancelInstall", "CurrentTask", "Diagnostics", "Environment", "GetComponent", "History", "ListComponents", "PrepareEditorProject", "RemoveVersion", "RestoreBackup", "SaveSettings", "Settings", "StartInstall", "VerifyInstall", "Version", "Versions"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Service 导出方法 = %v，期望 %v（内部方法请放到 Controller）", got, want)
 	}
@@ -853,5 +853,78 @@ func TestVersionsAndRemove(t *testing.T) {
 	}
 	if _, err := os.Stat(noRecord); err != nil {
 		t.Errorf("无记录目录不应被删除：%v", err)
+	}
+}
+
+// TestVerifyInstall 重新验证走注入实现，并写入操作记录。
+func TestVerifyInstall(t *testing.T) {
+	svc, _, _ := newTestService(t, fakeInstallOK)
+	svc.core.verify = func(_ context.Context, req app.VerifyRequest) (app.VerifyResult, error) {
+		return app.VerifyResult{
+			Key:           req.Key,
+			Version:       "16.2.0",
+			Dir:           `C:\envs\mingw\16.2.0`,
+			VerifyVersion: "16.2.0",
+			Output:        "gcc (GCC) 16.2.0",
+			SmokeChecked:  true,
+		}, nil
+	}
+
+	res, err := svc.VerifyInstall("mingw", "")
+	if err != nil {
+		t.Fatalf("VerifyInstall 失败：%v", err)
+	}
+	if res.Version != "16.2.0" || !res.SmokeChecked || res.Output == "" {
+		t.Fatalf("结果不符：%+v", res)
+	}
+	entries, err := svc.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 || !strings.Contains(entries[len(entries)-1].Text, "重新验证") {
+		t.Fatalf("操作记录不符：%+v", entries)
+	}
+
+	if _, err := svc.VerifyInstall("  ", ""); !errors.Is(err, ErrInvalidOptions) {
+		t.Errorf("缺少组件名应失败，得到 %v", err)
+	}
+
+	svc.core.verify = func(context.Context, app.VerifyRequest) (app.VerifyResult, error) {
+		return app.VerifyResult{}, errors.New("自检失败")
+	}
+	if _, err := svc.VerifyInstall("mingw", ""); err == nil {
+		t.Fatal("验证失败应返回错误")
+	}
+}
+
+// TestLogEnvChange 环境变量内部日志记录备份、广播与回读结果，不写真实注册表。
+func TestLogEnvChange(t *testing.T) {
+	svc, _, _ := newTestService(t, fakeInstallOK)
+	svc.core.logEnvChange(TaskInfo{Key: "mingw", Version: "16.2.0"}, app.EnvChange{
+		Component:   "mingw",
+		OldPath:     `C:\a;C:\b`,
+		NewPath:     `C:\a;C:\b;C:\envs\mingw\16.2.0\bin`,
+		BackupFile:  `C:\backup\env-mingw.json`,
+		Broadcasted: true,
+		ReadBackOK:  true,
+	}, nil)
+
+	diag, err := svc.Diagnostics()
+	if err != nil {
+		t.Fatalf("Diagnostics 失败：%v", err)
+	}
+	for _, want := range []string{`"module":"envvar"`, "broadcast=true", "readback=true", "env-mingw.json", `"result":"applied"`} {
+		if !strings.Contains(diag, want) {
+			t.Errorf("环境变量日志缺少 %q：\n%s", want, diag)
+		}
+	}
+
+	svc.core.logEnvChange(TaskInfo{Key: "mingw", Version: "16.2.0"}, app.EnvChange{Component: "mingw"}, errors.New("写入失败"))
+	diag, err = svc.Diagnostics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(diag, `"result":"failed"`) || !strings.Contains(diag, "写入失败") {
+		t.Errorf("失败日志不符：\n%s", diag)
 	}
 }
