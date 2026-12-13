@@ -453,3 +453,32 @@ func TestFetchETagChangeRestarts(t *testing.T) {
 		t.Error("应至少有一次完整的从头下载")
 	}
 }
+
+// TestFetchReportsEvents 下载会报告镜像、尝试、校验与完成事件。
+func TestFetchReportsEvents(t *testing.T) {
+	m := &mirrorServer{content: testContent, supportRange: true}
+	srv := newServer(t, m)
+
+	opts := baseOptions(t.TempDir(), srv.URL)
+	var kinds []string
+	opts.Event = func(e Event) { kinds = append(kinds, e.Kind) }
+	if _, err := Fetch(context.Background(), opts); err != nil {
+		t.Fatalf("下载失败: %v", err)
+	}
+	want := map[string]bool{
+		EventMirrorSelected: false,
+		EventAttemptStart:   false,
+		EventChecksumOK:     false,
+		EventComplete:       false,
+	}
+	for _, kind := range kinds {
+		if _, ok := want[kind]; ok {
+			want[kind] = true
+		}
+	}
+	for kind, seen := range want {
+		if !seen {
+			t.Errorf("缺少事件 %s，实际 %v", kind, kinds)
+		}
+	}
+}

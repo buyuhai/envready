@@ -1,33 +1,397 @@
 <!DOCTYPE html>
 <!--
-  本文件负责：前端界面的占位入口。
+  本文件负责：EnvReady 的 5 步引导界面（选目标 → 确认 → 安装 → 结果 → 下一步）。
 
-  说明：S0 阶段只验证工程骨架，界面在 S3 实现。
-  技术选择：原生 HTML/CSS/JS，不引入 Node 与打包器——少一条依赖链，少一类失败。
-  接入 Wails 后，本目录会成为前端资源根目录，构建时被 embed 进主程序二进制。
+  边界：只做界面与 Wails 绑定的调用；组件目录、安装、检测都在 Go 侧完成。
+  文字要求见设计文档 08：用日常用语，不把技术错误直接抛给用户。
 -->
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>EnvReady</title>
-    <style>
-      html, body { height: 100%; margin: 0; }
-      body {
-        display: flex; align-items: center; justify-content: center;
-        font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-        color: #334155; background: #f8fafc;
-      }
-      main { text-align: center; max-width: 32rem; padding: 2rem; }
-      h1 { font-size: 1.5rem; margin: 0 0 .75rem; }
-      p { line-height: 1.7; color: #64748b; margin: 0; }
-    </style>
+    <title>EnvReady · 环境就绪</title>
+    <link rel="stylesheet" href="assets/app.css" />
   </head>
   <body>
-    <main>
-      <h1>EnvReady · 环境就绪</h1>
-      <p>界面尚未开始搭建（当前阶段：S0 工程骨架）。</p>
-      <p>这个文件在 S3 会被替换成真正的引导式界面。</p>
-    </main>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="logo" aria-hidden="true">✓</span>
+          <span>EnvReady</span>
+        </div>
+        <span class="badge">预览版</span>
+      </header>
+
+      <main class="stage-main">
+        <section class="wizard card" aria-label="EnvReady 安装向导">
+          <header class="wizard-head">
+            <ol class="stepper" aria-label="安装步骤">
+              <li data-step-dot="1"><span class="step-index">1</span>选目标</li>
+              <li data-step-dot="2"><span class="step-index">2</span>确认</li>
+              <li data-step-dot="3"><span class="step-index">3</span>安装</li>
+              <li data-step-dot="4"><span class="step-index">4</span>结果</li>
+              <li data-step-dot="5"><span class="step-index">5</span>下一步</li>
+            </ol>
+            <span class="source-note" data-catalog-source aria-live="polite">正在读取资源列表…</span>
+          </header>
+
+          <section class="screen" data-screen="goal">
+            <p class="eyebrow">第 1 步</p>
+            <h1>你想学什么？</h1>
+            <p class="lede">
+              选一个方向，我们会为你准备好对应的环境。不知道也没关系，
+              可以先按最常见的课程需求来。
+            </p>
+            <div class="goal-grid" data-goal-grid>
+              <p class="placeholder">正在读取组件列表…</p>
+            </div>
+            <button class="goal-unknown" type="button" data-action="unknown">
+              <strong>我不知道，帮我选</strong>
+              <span>按最常见的课程需求推荐</span>
+            </button>
+          </section>
+
+          <section class="screen" data-screen="confirm" hidden>
+            <p class="eyebrow">第 2 步</p>
+            <h2>我们会为你准备这些</h2>
+            <p class="lede" data-confirm-note hidden></p>
+            <ul class="confirm-list" data-confirm-list></ul>
+            <div class="summary-row">
+              <span>合计约 <strong data-total-size>—</strong></span>
+              <span>保存位置：<code data-env-root>—</code></span>
+            </div>
+
+            <div class="consent" data-consent hidden>
+              <p class="consent-title">开始前，请确认：</p>
+              <label class="consent-item" data-consent-download-row>
+                <input type="checkbox" data-consent-download />
+                <span>允许从官方网站下载安装包（大小见上面的合计）。</span>
+              </label>
+              <label class="consent-item" data-consent-env-row>
+                <input type="checkbox" data-consent-env />
+                <span>
+                  允许修改你的用户环境变量（会先备份，随时可以还原），并会在保存位置下新建版本文件夹。
+                </span>
+              </label>
+              <p class="consent-note">不需要管理员权限，也不会写入系统目录。</p>
+            </div>
+
+            <div class="actions">
+              <button class="button secondary" type="button" data-action="back-goal">返回</button>
+              <button class="button primary" type="button" data-action="start-install" disabled>
+                开始
+              </button>
+            </div>
+          </section>
+
+          <section class="screen" data-screen="install" hidden>
+            <p class="eyebrow">第 3 步</p>
+            <h2 data-install-title>正在准备…</h2>
+            <p class="lede" data-install-phase aria-live="polite">马上开始。</p>
+            <div
+              class="progress"
+              role="progressbar"
+              aria-label="安装进度"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow="0"
+              data-progress
+            >
+              <div class="progress-bar" data-progress-bar></div>
+            </div>
+            <p class="progress-text" data-progress-text aria-live="polite">—</p>
+            <p class="progress-wait" data-progress-wait aria-live="polite" hidden>
+              正在等待服务器响应，网络较慢时属正常。
+            </p>
+            <p class="queue-text" data-queue-text></p>
+            <div class="actions">
+              <button class="button secondary" type="button" data-action="cancel">取消</button>
+            </div>
+          </section>
+
+          <section class="screen" data-screen="result" hidden>
+            <p class="eyebrow">第 4 步</p>
+            <h2 data-result-title>安装结果</h2>
+            <p class="lede" data-result-summary></p>
+            <ul class="result-list" data-result-list></ul>
+            <div class="actions">
+              <button class="button secondary" type="button" data-action="retry-failed" hidden>
+                重试失败的
+              </button>
+              <button class="button secondary" type="button" data-action="back-goal">返回选择</button>
+              <button class="button primary" type="button" data-action="next-step">下一步</button>
+            </div>
+          </section>
+
+          <section class="screen" data-screen="next" hidden>
+            <p class="eyebrow">第 5 步</p>
+            <h2>接下来做什么</h2>
+            <p class="lede">
+              环境已经准备好。打开一个新的命令行窗口（黑色的输入命令的窗口），
+              试试下面的命令。
+            </p>
+            <ul class="next-list" data-next-list></ul>
+
+            <section class="editor-card" data-editor hidden>
+              <h3>用 VS Code 写第一个程序</h3>
+              <p class="editor-lede">
+                编译器已经装好了，但 VS Code 还需要知道怎么调用它。下面的按钮会生成一份
+                给项目文件夹使用的配置，里面写的是编译器的绝对路径，不用重启编辑器。
+              </p>
+              <div class="editor-actions">
+                <button class="button primary" type="button" data-action="editor-example">
+                  创建一个练习项目
+                </button>
+                <button class="button secondary" type="button" data-action="editor-existing">
+                  为已有文件夹生成配置
+                </button>
+              </div>
+              <p class="editor-hint">
+                “创建练习项目”需要选择一个空文件夹（可以在弹出的窗口里新建一个）。
+              </p>
+              <div
+                class="editor-status"
+                data-editor-status
+                aria-live="polite"
+                hidden
+              ></div>
+            </section>
+
+            <div class="actions">
+              <button class="button primary" type="button" data-action="finish">完成</button>
+            </div>
+          </section>
+
+          <p class="wizard-error" data-wizard-error hidden role="alert"></p>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>EnvReady · 环境就绪</span>
+        <span data-backend-version>正在读取程序版本…</span>
+        <span class="footer-links">
+          <button class="link-button" type="button" data-action="open-history">
+            我做过什么
+          </button>
+          <button class="link-button" type="button" data-action="open-help">
+            遇到问题
+          </button>
+          <button class="link-button" type="button" data-action="open-settings">
+            设置
+          </button>
+        </span>
+        <span>一键之后，环境就绪。</span>
+      </footer>
+    </div>
+
+    <dialog class="sheet" data-history-dialog aria-labelledby="history-title">
+      <div class="sheet-head">
+        <h2 id="history-title">我做过什么</h2>
+        <button
+          class="icon-button"
+          type="button"
+          data-action="close-history"
+          aria-label="关闭"
+        >
+          ×
+        </button>
+      </div>
+      <p class="sheet-lede">
+        这里记录 EnvReady 对这台电脑做过的事，最新的记录在最下面。
+        如果遇到问题，可以把诊断信息复制给老师或开发者。
+      </p>
+      <ul class="history-list" data-history-list></ul>
+      <p class="history-empty" data-history-empty hidden>还没有记录。</p>
+      <div class="actions">
+        <button class="button secondary" type="button" data-action="open-diagnostics">
+          查看诊断信息
+        </button>
+        <button class="button primary" type="button" data-action="close-history">关闭</button>
+      </div>
+    </dialog>
+
+    <dialog class="sheet" data-help-dialog aria-labelledby="help-title">
+      <div class="sheet-head">
+        <h2 id="help-title">遇到问题</h2>
+        <button
+          class="icon-button"
+          type="button"
+          data-action="close-help"
+          aria-label="关闭"
+        >
+          ×
+        </button>
+      </div>
+      <p class="sheet-lede">
+        先对照下面的现象。大多数问题不需要重装整个环境；如果还是解决不了，
+        可以把诊断信息复制给老师或开发者。
+      </p>
+
+      <div class="help-list">
+        <details class="help-item">
+          <summary>命令行提示“gcc 不是内部或外部命令”</summary>
+          <p>
+            先关闭所有已经打开的命令行窗口，重新打开一个新的再试——旧窗口看不到新配置。
+            如果新窗口仍然不行，回到第 1 步选择 C/C++，处理方式选“重新安装”。
+          </p>
+        </details>
+        <details class="help-item">
+          <summary>VS Code 里找不到编译器，或者头文件报错</summary>
+          <p>
+            回到第 5 步，使用“为已有文件夹生成配置”重新生成一次。
+            配置里写的是编译器的绝对路径，不依赖环境变量。
+            调试和代码提示还需要安装 C/C++ 扩展（ms-vscode.cpptools）。
+          </p>
+        </details>
+        <details class="help-item">
+          <summary>程序里的中文显示成乱码</summary>
+          <p>
+            Windows 命令行默认不一定使用 UTF-8。可以先执行
+            <code>chcp 65001</code> 再运行程序；这不影响程序的逻辑。
+            生成的 VS Code 配置已经把文件编码固定为 UTF-8。
+          </p>
+        </details>
+        <details class="help-item">
+          <summary>安全软件提示或删除了编译器文件</summary>
+          <p>
+            有些安全软件会把 MinGW 误判为风险文件。如果某个命令突然不能用了，
+            回到第 1 步选择 C/C++，处理方式选“重新安装”。
+          </p>
+        </details>
+        <details class="help-item">
+          <summary>下载很慢或者失败了</summary>
+          <p>
+            先检查网络；学校网络可能需要代理。可以重试，或者稍后再试。
+            如果一直失败，把诊断信息复制给老师，里面会记录失败发生在哪一步。
+          </p>
+        </details>
+        <details class="help-item">
+          <summary>编译时出现 undefined reference</summary>
+          <p>
+            这通常是代码本身的问题，例如函数只有声明没有定义，或者没有把需要的源文件一起编译。
+            它一般不是 EnvReady 的环境配置问题。
+          </p>
+        </details>
+      </div>
+
+      <div class="help-actions">
+        <button class="button secondary" type="button" data-action="help-verify">
+          重新验证 C/C++ 安装
+        </button>
+        <button class="button secondary" type="button" data-action="help-editor">
+          重新生成 VS Code 配置
+        </button>
+        <button class="button secondary" type="button" data-action="help-settings">
+          打开设置
+        </button>
+        <button class="button secondary" type="button" data-action="help-history">
+          查看我做过什么
+        </button>
+        <button class="button secondary" type="button" data-action="open-diagnostics">
+          查看诊断信息
+        </button>
+        <button class="button primary" type="button" data-action="close-help">关闭</button>
+      </div>
+      <p class="settings-status" data-help-status aria-live="polite" hidden></p>
+      <pre class="help-output" data-help-output hidden></pre>
+    </dialog>
+
+    <dialog class="sheet" data-settings-dialog aria-labelledby="settings-title">
+      <div class="sheet-head">
+        <h2 id="settings-title">设置</h2>
+        <button
+          class="icon-button"
+          type="button"
+          data-action="close-settings"
+          aria-label="关闭"
+        >
+          ×
+        </button>
+      </div>
+      <p class="sheet-lede">这里只放最常用的几项；大多数情况下不需要改。</p>
+
+      <section class="settings-section">
+        <h3>环境存放位置</h3>
+        <p class="settings-path"><code data-settings-env-root>—</code></p>
+        <p class="settings-note">
+          已安装的环境不会因为改这里而自动移动。首期不提供迁移；需要换位置时请重新安装。
+        </p>
+      </section>
+
+      <section class="settings-section">
+        <h3>代理</h3>
+        <label class="settings-field">
+          <span>代理地址（留空表示使用系统设置）</span>
+          <input
+            type="url"
+            data-settings-proxy
+            placeholder="http://127.0.0.1:7890"
+            autocomplete="off"
+          />
+        </label>
+        <div class="settings-actions">
+          <button class="button secondary" type="button" data-action="save-settings">
+            保存代理
+          </button>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <h3>环境变量备份</h3>
+        <p class="settings-note">
+          安装前会自动备份；还原会把这台电脑的用户环境变量恢复到那次安装之前。
+        </p>
+        <ul class="settings-list" data-backups-list></ul>
+        <p class="settings-empty" data-backups-empty hidden>还没有备份。</p>
+      </section>
+
+      <section class="settings-section">
+        <h3>已安装版本</h3>
+        <p class="settings-note">当前使用的版本不能删除；删除后不可恢复。</p>
+        <ul class="settings-list" data-versions-list></ul>
+        <p class="settings-empty" data-versions-empty hidden>还没有安装版本。</p>
+      </section>
+
+      <p class="settings-status" data-settings-status aria-live="polite" hidden></p>
+
+      <div class="actions">
+        <button class="button secondary" type="button" data-action="open-diagnostics">
+          查看诊断信息
+        </button>
+        <button class="button primary" type="button" data-action="close-settings">
+          关闭
+        </button>
+      </div>
+    </dialog>
+
+    <dialog class="sheet" data-diagnostics-dialog aria-labelledby="diagnostics-title">
+      <div class="sheet-head">
+        <h2 id="diagnostics-title">诊断信息</h2>
+        <button
+          class="icon-button"
+          type="button"
+          data-action="close-diagnostics"
+          aria-label="关闭"
+        >
+          ×
+        </button>
+      </div>
+      <p class="sheet-lede">
+        下面是可以发给老师或开发者的内容。用户名、主机名、下载地址里的查询参数已经隐藏；
+        请先看一眼再复制。
+      </p>
+      <pre class="diagnostics-text" data-diagnostics-text></pre>
+      <p class="settings-status" data-diagnostics-status aria-live="polite" hidden></p>
+      <div class="actions">
+        <button class="button secondary" type="button" data-action="copy-diagnostics-text">
+          复制
+        </button>
+        <button class="button primary" type="button" data-action="close-diagnostics">
+          关闭
+        </button>
+      </div>
+    </dialog>
+
+    <script src="assets/app.js"></script>
   </body>
 </html>

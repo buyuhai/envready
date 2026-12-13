@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "updated_at": "2026-12-11T00:00:00Z",
+  "categories": [
+    {
+      "key": "cpp",
+      "name": "C / C++",
+      "order": 1,
+      "intro": "写 C 语言程序需要的编译器"
+    },
+    {
+      "key": "python",
+      "name": "Python",
+      "order": 2,
+      "intro": "最常用的入门语言"
+    }
+  ],
+  "components": [
+    {
+      "key": "mingw",
+      "name": "C / C++ 编译器（MinGW-w64）",
+      "category": "cpp",
+      "aliases": ["gcc", "g++", "编译器", "C语言", "C++"],
+      "summary": "装完即可编译并运行你的第一个 C 程序",
+      "manifest": "mingw.example.json",
+      "manifest_sha256": "74dc2877d70c93a1c3d308dcf978c620016b31a22aca906d5df19351e6f6c1c4",
+      "supported": true
+    },
+    {
+      "key": "python",
+      "name": "Python（嵌入式发行版）",
+      "category": "python",
+      "aliases": ["py", "蛇语言", "Python"],
+      "summary": "示例数据：嵌入式包，不含 pip",
+      "manifest": "python-embed.example.json",
+      "manifest_sha256": "4c6a9d043450baee6693b57237280d4cf75ef1f0887c6c0d87db7e6cb460946c",
+      "supported": true
+    }
+  ]
+}

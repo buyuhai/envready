@@ -39,9 +39,15 @@ type InstallRequest struct {
 	// Client 可注入 HTTP 客户端。
 	Client *http.Client
 	// Progress 是下载进度回调。
-	Progress func(download.Progress)
+	Progress func(Progress)
 	// Runner 可注入命令执行器（测试用）。
 	Runner install.Runner
+	// OnPhase 在安装进入下载 / 解压 / 自检 / 写环境变量时调用，可为 nil。
+	OnPhase func(Phase)
+	// OnDownloadEvent 接收下载镜像、重试与校验事件，可为 nil。
+	OnDownloadEvent func(download.Event)
+	// OnEnvChange 在环境变量写入后（无论成功失败）收到变更凭据，可为 nil。
+	OnEnvChange func(envvar.Change, error)
 }
 
 // InstallResult 是一次安装的结果。
@@ -51,8 +57,10 @@ type InstallResult struct {
 	Dir           string
 	Verified      bool
 	VerifyVersion string
-	EnvChanged    bool
-	BackupFile    string
+	// VerifyOutput 是自检命令的原始输出；结果页的"查看详情"会展示它。
+	VerifyOutput string
+	EnvChanged   bool
+	BackupFile   string
 	// PostNotes 是装完之后必须展示给用户的人工操作提示。
 	PostNotes []string
 }
@@ -69,6 +77,28 @@ func Install(ctx context.Context, req InstallRequest) (InstallResult, error) {
 	if err != nil {
 		return InstallResult{}, err
 	}
+	return InstallFromManifest(ctx, req, raw)
+}
+
+// InstallFromManifest 使用已经加载的组件清单字节执行安装。
+//
+// 供已经拿到清单的调用方（组件目录、缓存）复用同一条安装流水线；
+// 这样前端不需要、也不能指定清单地址或路径。
+//
+// 失败：清单为空或不合法、平台不支持、安装失败、自检失败（已回滚）、环境变量写入失败。
+// 副作用：与 Install 相同。
+func InstallFromManifest(ctx context.Context, req InstallRequest, raw []byte) (InstallResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(raw) == 0 {
+		return InstallResult{}, fmt.Errorf("%w: 组件清单为空", manifest.ErrInvalidManifest)
+	}
+	return installParsed(ctx, req, raw)
+}
+
+// installParsed 是 Install 与 InstallFromManifest 共用的后半段。
+func installParsed(ctx context.Context, req InstallRequest, raw []byte) (InstallResult, error) {
 	c, err := manifest.ParseComponent(raw)
 	if err != nil {
 		return InstallResult{}, err
@@ -91,15 +121,17 @@ func Install(ctx context.Context, req InstallRequest) (InstallResult, error) {
 	}
 
 	res, err := install.Run(ctx, install.Request{
-		Component: c,
-		Version:   ver,
-		Platform:  plat,
-		EnvRoot:   req.EnvRoot,
-		Downloads: req.Downloads,
-		Client:    req.Client,
-		Progress:  req.Progress,
-		Force:     req.Force,
-		Runner:    req.Runner,
+		Component:       c,
+		Version:         ver,
+		Platform:        plat,
+		EnvRoot:         req.EnvRoot,
+		Downloads:       req.Downloads,
+		Client:          req.Client,
+		Progress:        adaptProgress(req.Progress),
+		Force:           req.Force,
+		Runner:          req.Runner,
+		OnPhase:         req.OnPhase,
+		OnDownloadEvent: req.OnDownloadEvent,
 	})
 	if err != nil {
 		return InstallResult{}, err
@@ -111,6 +143,7 @@ func Install(ctx context.Context, req InstallRequest) (InstallResult, error) {
 		Dir:           res.Dir,
 		Verified:      res.Verified,
 		VerifyVersion: res.VerifyVersion,
+		VerifyOutput:  res.VerifyOutput,
 		PostNotes:     ver.PostNotes,
 	}
 
@@ -120,6 +153,9 @@ func Install(ctx context.Context, req InstallRequest) (InstallResult, error) {
 		dirs = append(dirs, filepath.Join(res.Dir, d))
 	}
 	if !req.SkipEnv && (len(dirs) > 0 || strings.TrimSpace(c.Env.HomeVar) != "") {
+		if req.OnPhase != nil {
+			req.OnPhase(PhaseConfigure)
+		}
 		change, aerr := envvar.Apply(envvar.Plan{
 			Component: c.Key,
 			HomeVar:   c.Env.HomeVar,
@@ -128,6 +164,9 @@ func Install(ctx context.Context, req InstallRequest) (InstallResult, error) {
 			Position:  c.Env.Path.Position,
 			BackupDir: req.BackupDir,
 		})
+		if req.OnEnvChange != nil {
+			req.OnEnvChange(change, aerr)
+		}
 		if aerr != nil {
 			// 程序已经装好，只是环境没生效：保留目录，明确告知而不是假装成功
 			return out, fmt.Errorf("程序已安装到 %s，但写入环境变量失败：%w", res.Dir, aerr)

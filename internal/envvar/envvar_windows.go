@@ -348,7 +348,9 @@ func Apply(p Plan) (Change, error) {
 		}
 	}
 
+	change.ReadBackOK = true
 	broadcaster()
+	change.Broadcasted = true
 	return change, nil
 }
 
@@ -442,4 +444,30 @@ func ReadPath() (string, error) {
 	defer closeKey(h)
 	v, _, _, err := queryValue(h, "Path")
 	return v, err
+}
+
+// RevertFile 读取备份文件，并把其中的环境变量快照写回。
+//
+// 失败：读取/解析失败、备份缺少组件标识、写回失败。
+// 副作用：修改 HKCU\Environment；只影响该备份记录涉及的值。
+func RevertFile(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读取环境变量备份失败: %w", err)
+	}
+	var rec backupRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return fmt.Errorf("解析环境变量备份失败: %w", err)
+	}
+	if strings.TrimSpace(rec.Component) == "" {
+		return fmt.Errorf("环境变量备份缺少组件标识")
+	}
+	return Revert(Change{
+		Component: rec.Component,
+		HomeVar:   rec.HomeVar,
+		OldHome:   rec.OldHome,
+		HadHome:   rec.HadHome,
+		OldPath:   rec.OldPath,
+		HadPath:   rec.HadPath,
+	})
 }

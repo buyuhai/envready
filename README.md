@@ -25,9 +25,11 @@
 
 ## 当前阶段
 
-**S2（安装与环境变量）已完成**：`envready install` 一条命令走完
-「清单 → 下载 → 校验 → 原子落盘 → 自检（含真编译冒烟）→ 写环境变量」。
-已用真实官方包验证安装 Python 3.12.4（1.7 秒，自检真跑出 `3.12.4`）。下一步是 S3（图形客户端）。
+**S3（图形客户端）进行中**：图形界面已能走完「选目标 → 确认 → 安装 → 结果 → 下一步」，
+并能为 EnvReady 管理的 MinGW 生成一份可直接使用的 VS Code 配置（含练习项目、已有项目配置、
+同名文件备份）。第 5 步之后还提供「我做过什么 / 查看并复制诊断信息」「遇到问题」「设置」：
+操作记录与诊断日志、代理设置、环境变量备份还原、旧版本清理、失败原因与真实自检输出都已接通。
+安装内核仍可用 `envready install` 独立复现。
 
 当前版本 **v0.3.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -47,7 +49,8 @@
 
 ## 快速开始
 
-构建只需要 Go 1.27+；**用户的机器上不需要 Go**（产物是单文件原生可执行程序）。
+构建需要 Go 1.27+ 与 Wails CLI v2（图形界面）；**用户的机器上不需要 Go 或 Wails**
+（产物是单文件原生可执行程序）。
 
 ```powershell
 # 可选：打开已配置好的开发窗口（仓库同级有 _tools\go 时最省事）
@@ -61,6 +64,10 @@ bin\envready.exe fetch mingw --manifest assets\manifests\mingw.example.json --ex
 
 # 完整安装：下载 → 校验 → 解压 → 自检 → 写环境变量
 bin\envready.exe install python --manifest assets\manifests\python-embed.example.json
+
+# 打开图形界面：5 步引导（选目标 → 确认 → 安装 → 结果 → 下一步）
+# 装好 C/C++ 后，第 5 步可以创建练习项目，或为已有代码文件夹生成 .vscode 配置
+bin\envready-gui.exe
 ```
 
 `install` 的常用参数：
@@ -91,9 +98,15 @@ bin\envready.exe install python --manifest assets\manifests\python-embed.example
 
 ## 怎么构建
 
-```bash
-# 手动构建（等价于 scripts\build.cmd，但不会注入版本信息）
-go build -trimpath -o bin/ ./cmd/...
+```text
+# 推荐：构建启动器 + 图形界面（注入版本信息）
+scripts\build.cmd v0.3.0
+
+# 只构建命令行内核（不需要 Wails 或 GUI 系统库）
+go build -trimpath -o bin/envready.exe ./cmd/envready
+
+# 只构建图形界面（需要 Wails CLI）
+wails build -tags gui
 
 # 质量门禁（与 CI 完全一致，提交前本地跑一遍）
 gofmt -l .                    # 应无输出
@@ -101,6 +114,11 @@ go vet ./...
 golangci-lint run --timeout=5m
 go test ./...
 ```
+
+图形界面代码用 `gui` 构建标签隔离；本地可额外跑
+`go vet -tags gui ./...` 与 `golangci-lint run --build-tags gui`。
+CI 已在三平台构建图形界面；Linux 会自动安装 GTK/WebKit 开发包，
+并按发行版是否提供 webkit2gtk-4.1 追加 `webkit2_41` 标签。
 
 国内网络拉不到模块时可先设置：`$env:GOPROXY = 'https://goproxy.cn,direct'`。
 
@@ -113,11 +131,14 @@ go test ./...
 | 路径 | 作用 |
 | --- | --- |
 | `cmd/envready` | **启动器**入口：读指针、拉起对应版本主程序、必要时回退（S4 实现） |
-| `cmd/envready-gui` | **主程序**入口：真正的应用（S3 接入界面） |
+| `cmd/envready-gui` | **主程序**入口：图形界面（Wails 装配在 `internal/gui`） |
+| `main.go` / `wails.json` | Wails CLI 的构建入口与配置（CLI 只认项目根目录的 main 包） |
 | `internal/` | 按职责分包，见下表 |
-| `frontend/` | 界面资源（S3） |
-| `assets/manifests/` | 示例清单——可直接跑通的真实示例 |
-| `assets/icons/` | 程序图标（S3） |
+| `frontend/` | 界面资源，编译时 embed 进主程序 |
+| `assets/manifests/` | 内置示例索引与组件清单（编译进二进制，作为默认组件目录） |
+| `assets/embed.go` | 用 `go:embed` 提供内置清单快照 |
+| `assets/icons/` | 程序图标源文件（PNG / ICO，与 `build/` 下的打包副本一致） |
+| `build/` | Wails 打包资源：图标、Windows 清单；`build/bin/` 为产物 |
 | `tools/` | 清单抓取 / 巡检 / 生成脚本（S5） |
 | `设计文档/` | 15 份设计文档，是实现的依据 |
 | `思路收集.txt` | 决策与踩坑记录，含每次实测的结论 |
@@ -131,21 +152,23 @@ go test ./...
 | --- | --- |
 | `paths` ✅ | 三平台目录推导；APP_ROOT（可更新）与 ENV_ROOT（用户资产）严格分离 |
 | `component` ✅ | 组件 / 版本 / 平台数据模型与字段自洽校验 |
-| `manifest` ✅ | 清单解析与 schema 版本闸门 |
+| `manifest` ✅ | 索引 / 组件清单解析与 schema 版本闸门 |
 | `download` ✅ | 多镜像测速、断点续传、分层超时、边下边算校验和 |
 | `archive` ✅ | 文件头识别与安全解压（拒绝路径穿越与符号链接） |
 | `install` ✅ | 安装引擎：布局、原子落盘、安装记录、自检与冒烟、空格策略 |
 | `envvar` ✅ | 环境变量写入与回滚（Windows 注册表 / Unix rc 幂等块） |
-| `app` ✅ | 编排层：`fetch` / `install` 的单一入口 |
+| `editor` ✅ | 生成 VS Code 四份配置、练习项目与 `.bak` 备份；只写用户选中的文件夹 |
+| `app` ✅ | 编排层：`fetch` / `install`、组件目录、状态检测与编辑器配置的单一入口 |
+| `gui` ✅ | Wails 窗口装配、原生文件夹选择器与启动参数；GUI 代码用 `gui` 构建标签隔离 |
 | `buildinfo` ✅ | 构建期注入的版本信息 |
-| `logging` ⏳ | 操作记录与诊断日志 |
-| `detect` ⏳ | 检测本机已有环境 |
-| `ui` ⏳ | 界面绑定层 |
+| `logging` ✅ | 操作记录与 JSONL 诊断日志：脱敏、按天/10 MB 轮转、保留 14 天 |
+| `detect` ✅ | 四状态检测：环境根 / 安装记录 / PATH / 外部命令；只读 |
+| `ui` ✅ | Wails 绑定层：目录/状态、安装/进度/取消、VS Code 配置、重新验证、操作记录/诊断预览、设置/代理、备份还原、旧版本清理 |
 | `i18n` ⏳ | 文案 |
 | `update` ⏳ | 自更新（S4） |
 
 依赖方向是单向的：
-`ui → app → {update, install, detect, manifest} → {download, archive, envvar, paths, component, logging}`。
+`gui → ui → app → {update, install, detect, editor, manifest} → {download, archive, envvar, paths, component, assets, logging}`。
 反向依赖视为设计事故（见 [设计文档/01-工程结构与代码规范.md](设计文档/01-工程结构与代码规范.md)）。
 
 ---
@@ -154,7 +177,18 @@ go test ./...
 
 - 安装方式只支持 `install_kind=archive`；`installer / portable / npm` 尚未实现
 - 还没有 `uninstall`
-- 界面尚未接入（S3）
+- 5 步引导界面已可用；目前只使用清单推荐版本，不能选择其他版本
+- VS Code 配置生成只支持 **EnvReady 自己安装的 MinGW**；系统里已有的外部编译器暂不生成，
+  也不检测/安装 VS Code 本身
+- 配置中没有开启“保存时自动格式化”：MinGW 不自带 `clang-format`，开了只会得到一条报错
+- 界面仍是中文单语，`i18n` 包还没有落地；目前用自动化检查拦截技术黑话
+- 设置页的环境存放位置只读，不提供迁移；代理、环境变量备份还原、旧版本清理已可用
+- 授权确认目前拆成“下载”和“修改环境变量”两项；更细的逐项授权（例如清空目录）仍由具体操作显式选择
+- 帮助页提供症状指引、重新验证 C/C++、重新生成 VS Code 配置与诊断预览，
+  但不自动修复所有问题
+- 组件目录目前使用内置示例清单（云端清单与生产快照在 S5 接入）
+- 状态检测尚未覆盖常见安装路径（如 `Program Files`）；外部安装只按命令存在性判为“待验证”
+- `.active.json` 目前只读取；写入与版本切换尚未实现
 - Windows 已完整验证；macOS / Linux 只实现了环境变量写入，安装流程未在真机跑通
 - **MinGW 不能装在含空格的路径下**（`ld.exe` 不给内部路径加引号）
 - 解压暂不支持符号链接与硬链接（安全考虑一律拒绝）；macOS 的 `.app` 依赖链接，属 macOS 支持的前置任务

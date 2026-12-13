@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -186,6 +187,7 @@ func TestRunEndToEnd(t *testing.T) {
 	envRoot := filepath.Join(t.TempDir(), "envs")
 	downloads := filepath.Join(t.TempDir(), "dl")
 
+	var phases []Phase
 	res, err := Run(context.Background(), Request{
 		Component: c,
 		Version:   ver,
@@ -196,6 +198,7 @@ func TestRunEndToEnd(t *testing.T) {
 		Runner: func(context.Context, string, ...string) ([]byte, error) {
 			return []byte("tool 1.0.0"), nil
 		},
+		OnPhase: func(p Phase) { phases = append(phases, p) },
 	})
 	if err != nil {
 		t.Fatalf("安装失败: %v", err)
@@ -217,6 +220,11 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 	if rec.SHA256 != hexSum || !rec.Verified {
 		t.Errorf("记录内容不符: %+v", rec)
+	}
+
+	wantPhases := []Phase{PhaseDownload, PhaseExtract, PhaseVerify}
+	if !reflect.DeepEqual(phases, wantPhases) {
+		t.Errorf("阶段顺序 = %v, 期望 %v", phases, wantPhases)
 	}
 
 	// 重复安装应被拒绝

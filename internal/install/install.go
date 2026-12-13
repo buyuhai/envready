@@ -41,6 +41,18 @@ var (
 // 返回值是命令的合并输出（stdout+stderr）。
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
+// Phase 是安装流水线的阶段，供界面显示"正在下载 / 解压 / 检查"。
+type Phase string
+
+const (
+	// PhaseDownload 表示正在下载安装包。
+	PhaseDownload Phase = "download"
+	// PhaseExtract 表示正在解压并落盘。
+	PhaseExtract Phase = "extract"
+	// PhaseVerify 表示正在执行自检与冒烟验证。
+	PhaseVerify Phase = "verify"
+)
+
 // Request 描述一次安装。
 type Request struct {
 	// Component 是组件定义。
@@ -61,6 +73,10 @@ type Request struct {
 	Force bool
 	// Runner 可注入命令执行器（测试用）；nil 时用真实进程。
 	Runner Runner
+	// OnPhase 在进入下载 / 解压 / 自检阶段时调用，可为 nil。
+	OnPhase func(Phase)
+	// OnDownloadEvent 接收下载镜像、重试与校验事件，可为 nil。
+	OnDownloadEvent func(download.Event)
 }
 
 // Result 是安装结果。
@@ -120,6 +136,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("创建组件目录失败: %w", err)
 	}
 
+	reportPhase(req.OnPhase, PhaseDownload)
 	dl, err := download.Fetch(ctx, download.Options{
 		Mirrors:  req.Platform.Mirrors,
 		File:     req.Platform.File,
@@ -129,6 +146,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		Headers:  req.Platform.Headers,
 		Client:   req.Client,
 		Progress: req.Progress,
+		Event:    req.OnDownloadEvent,
 	})
 	if err != nil {
 		return Result{}, err
@@ -141,6 +159,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
 
+	reportPhase(req.OnPhase, PhaseExtract)
 	if err := archive.Extract(ctx, dl.Path, staging, archive.Options{StripRoot: req.Platform.Archive.StripRoot}); err != nil {
 		return Result{}, fmt.Errorf("解压失败: %w", err)
 	}
@@ -161,6 +180,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 
+	reportPhase(req.OnPhase, PhaseVerify)
 	out, verFound, err := RunVerify(ctx, target, req.Component.Env.Path.Dirs, req.Version.Verify, req.Runner)
 	if err != nil {
 		// 自检不过 = 这次安装失败：删掉目录，避免用户以为"装好了"
@@ -191,6 +211,13 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		VerifyOutput:  out,
 		VerifyVersion: verFound,
 	}, nil
+}
+
+// reportPhase 安全地调用阶段回调。
+func reportPhase(fn func(Phase), p Phase) {
+	if fn != nil {
+		fn(p)
+	}
 }
 
 // TargetDir 返回某组件某版本的安装目录。

@@ -2,8 +2,10 @@
 // 并管理退出时的关停顺序。
 //
 // 负责：
-//   - 把 paths / manifest / download / archive / install / envvar / detect / logging
+//   - 把 paths / manifest / download / archive / install / envvar / detect（以及将来的 logging）
 //     按正确顺序组装成可用的服务；
+//   - 组件目录：索引加载、来源选择（内置示例 / 本地 / https）、组件清单按需加载与校验；
+//   - 状态检测的编排入口（具体规则在 detect 包）；
 //   - 提供"一次部署"的编排入口（选目标 → 预检 → 安装 → 配置 → 自检 → 汇报）。
 //
 // 不负责：
@@ -12,5 +14,6 @@
 //
 // 依赖方向：app 依赖各能力包；各能力包不允许反向依赖 app。
 //
-// 当前状态：自 S1 起实现；`fetch` 与 `install` 的编排入口都在本包，界面在 S3 通过 internal/ui 调用。
+// 当前状态：自 S1 起实现；`fetch` / `install` 与组件目录的编排入口都在本包，
+// 界面在 S3 通过 internal/ui 调用。
 package app

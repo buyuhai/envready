@@ -1,0 +1,23 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "EnvReady",
+  "outputfilename": "envready-gui",
+  "frontend:dir": "frontend",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "auto",
+  "build:dir": "build",
+  "build:tags": "gui",
+  "info": {
+    "companyName": "EnvReady",
+    "productName": "EnvReady",
+    "productVersion": "0.3.0",
+    "copyright": "MIT License",
+    "comments": "EnvReady · 环境就绪"
+  },
+  "author": {
+    "name": "tao ping",
+    "email": ""
+  }
+}
