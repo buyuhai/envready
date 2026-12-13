@@ -91,7 +91,11 @@ func TestPrepareEditorProjectCreatesExample(t *testing.T) {
 	if len(res.Warnings) != 0 {
 		t.Fatalf("不应有警告：%v", res.Warnings)
 	}
-	for _, rel := range []string{"hello.c", "hello.cpp", ".vscode/tasks.json", ".vscode/build.cmd"} {
+	script := ".vscode/build.sh"
+	if runtime.GOOS == "windows" {
+		script = ".vscode/build.cmd"
+	}
+	for _, rel := range []string{"hello.c", "hello.cpp", ".vscode/tasks.json", script} {
 		if _, err := os.Stat(filepath.Join(folder, filepath.FromSlash(rel))); err != nil {
 			t.Errorf("%s 未生成：%v", rel, err)
 		}
